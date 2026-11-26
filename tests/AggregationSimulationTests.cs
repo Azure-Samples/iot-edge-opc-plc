@@ -30,6 +30,29 @@ public class AggregationSimulationTests : SimulatorTestsBase
     }
 
     [Test]
+    public async Task ProcessValuesChangeWhileStaticValueStaysUnchanged()
+    {
+        await ResetAsync().ConfigureAwait(false);
+        NodeId temperatureId = SourceId(1, "Device.Temperature");
+        NodeId pressureId = SourceId(1, "Device.Pressure");
+        NodeId runningId = SourceId(1, "Device.Running");
+        double temperature = await ReadValueAsync<double>(temperatureId).ConfigureAwait(false);
+        double pressure = await ReadValueAsync<double>(pressureId).ConfigureAwait(false);
+        bool running = await ReadValueAsync<bool>(runningId).ConfigureAwait(false);
+
+        FireTimersWithPeriod(TimeSpan.FromSeconds(1), 1);
+
+        (await ReadValueAsync<double>(temperatureId).ConfigureAwait(false)).Should().NotBe(temperature);
+        (await ReadValueAsync<double>(pressureId).ConfigureAwait(false)).Should().NotBe(pressure);
+        (await ReadValueAsync<bool>(runningId).ConfigureAwait(false)).Should().NotBe(running);
+
+        NodeId staticId = SourceId(1, "Device.StaticValue");
+        (await WriteValueAsync(staticId, 123.5).ConfigureAwait(false)).Should().Be(StatusCodes.Good);
+        FireTimersWithPeriod(TimeSpan.FromSeconds(1), 3);
+        (await ReadValueAsync<double>(staticId).ConfigureAwait(false)).Should().Be(123.5);
+    }
+
+    [Test]
     public async Task PartialBrowseRecoversWithStableSourceIdentities()
     {
         await ResetAsync().ConfigureAwait(false);
@@ -260,9 +283,10 @@ public class AggregationSimulationTests : SimulatorTestsBase
             await SetAvailabilityAsync(true, true, false).ConfigureAwait(false);
             DataValue bad = await unavailable.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             bad.Value.Should().BeNull();
+            FireTimersWithPeriod(TimeSpan.FromSeconds(1), 1);
             await SetAvailabilityAsync(true, true, true).ConfigureAwait(false);
             DataValue good = await recovered.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            good.Value.Should().Be(initial);
+            good.Value.Should().NotBe(initial, "the source continues simulating while its connection is unavailable");
             await Task.Delay(300).ConfigureAwait(false);
             modelChanged.Task.IsCompleted.Should().BeFalse("source recovery does not change the source model");
         }

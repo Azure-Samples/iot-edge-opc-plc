@@ -12,6 +12,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
     private const string NamespaceUri = OpcPlc.Namespaces.OpcPlcApplications + "Aggregation";
     private readonly TimeService _timeService;
     private readonly List<Subsystem> _subsystems = [];
+    private readonly List<IDisposable> _simulations = [];
     private NodeId _mergedDataId;
     private int _revision;
 
@@ -21,6 +22,21 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
             [NamespaceUri, NamespaceUri + "/Subsystem1", NamespaceUri + "/Subsystem2", NamespaceUri + "/Subsystem3"])
     {
         _timeService = timeService;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            foreach (IDisposable simulation in _simulations)
+            {
+                simulation.Dispose();
+            }
+
+            _simulations.Clear();
+        }
+
+        base.Dispose(disposing);
     }
 
     public override void CreateAddressSpace(IDictionary<NodeId, IList<IReference>> externalReferences)
@@ -93,6 +109,8 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
                     100.0 + id, subsystem.NamespaceIndex);
                 CreateVariable(device, "Device.Running", "Running", DataTypeIds.Boolean,
                     true, subsystem.NamespaceIndex);
+                CreateVariable(device, "Device.StaticValue", "StaticValue", DataTypeIds.Double,
+                    42.0, subsystem.NamespaceIndex);
             }
 
             MethodState setAvailability = CreateMethod(root, "SetAvailability");
@@ -114,7 +132,22 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
             setAvailability.OnCallMethod = SetAvailability;
             CreateMethod(root, "Reset").OnCallMethod = Reset;
             AddPredefinedNode(SystemContext, root);
+
+            foreach (Subsystem subsystem in _subsystems)
+            {
+                StartSimulation<double>(subsystem, "Device.Temperature", value => value >= 30.0 ? 20.0 : value + 0.25);
+                StartSimulation<double>(subsystem, "Device.Pressure", value => value >= 110.0 ? 100.0 : value + 0.5);
+                StartSimulation<bool>(subsystem, "Device.Running", value => !value);
+            }
         }
+    }
+
+    private void StartSimulation<T>(Subsystem subsystem, string identifier, Func<T, T> update)
+    {
+        var variable = FindPredefinedNode<BaseDataVariableState>(new NodeId(identifier, subsystem.NamespaceIndex));
+        var simulation = new SimulatedVariableNode<T>(SystemContext, variable, _timeService);
+        _simulations.Add(simulation);
+        simulation.Start(update, 1000);
     }
 
     public override void Browse(

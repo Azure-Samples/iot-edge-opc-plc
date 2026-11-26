@@ -263,52 +263,16 @@ A timer fires once per second and updates the simulated variables under `SystemR
 
 ## Aggregation simulation (`--aggregation`)
 
-The optional `--aggregation` flag adds `Objects/AggregationSimulation`. It is disabled by default.
-The simulation runs three in-memory sources behind one OPC UA endpoint. It does not open downstream network connections.
+The option `--aggregation` adds three in-memory subsystems under **Objects > AggregationSimulation**. It is disabled by default.
 
-The aggregation namespace URI is `http://microsoft.com/Opc/OpcPlc/Aggregation`.
-Each source uses that URI with `/Subsystem1`, `/Subsystem2`, or `/Subsystem3` appended.
-Resolve namespace indexes from the server's `NamespaceArray`; do not hardcode them.
+`Temperature` and `Pressure` vary once per second, and `Running` toggles. `StaticValue` changes only through client writes.
 
-`Sources/Subsystem1`, `Sources/Subsystem2`, and `Sources/Subsystem3` remain discoverable during outages.
-Each has a local `ConnectionStatus` variable and a `Data` folder.
-The source model contains a `Device` object, its `DeviceType`, writable `Temperature`, `Pressure`, and `Running` variables,
-and a read-only `Temperature/Unit` property.
-The sources intentionally reuse identifier strings and browse names in separate namespaces.
+- `Sources` contains each subsystem's `ConnectionStatus` and `Data`.
+- `MergedData` exposes the available devices. Browse reports `UncertainNotAllNodesAvailable` while a subsystem is unavailable.
+- `SetAvailability` takes three Boolean arguments, one per subsystem, and applies them atomically. `true` makes a subsystem available.
+- `Reset` restores availability for all subsystems without resetting their values.
 
-Call `SetAvailability` on `AggregationSimulation` with three scalar Boolean arguments:
-`Subsystem1Available`, `Subsystem2Available`, and `Subsystem3Available`.
-The method applies all three values atomically. `true` makes a source available; `false` makes it unavailable.
-Repeating the current state does nothing.
-Call `Reset` to restore availability for all sources. Values and NodeIds survive outages and resets.
-Control methods remain accessible and can run through a separate test-fixture session.
-
-An unavailable source reports `BadCommunicationError` for Browse and `BadNoCommunication` for attribute reads and writes.
-Existing value subscriptions report bad quality during the outage and good quality after recovery.
-The SDK reports `BadNoMatch` when it cannot translate a path through an unavailable source.
-Local connection diagnostics remain readable.
-
-`MergedData` organizes the available sources' `Device` objects.
-Browse returns `UncertainNotAllNodesAvailable` if an unavailable source prevents complete enumeration.
-An empty uncertain result does not mean the folder has no children.
-Paged results use normal SDK continuation points; the final page carries the incompleteness warning.
-Changing availability invalidates affected continuation points with `BadContinuationPointInvalid`.
-Continuation points for unchanged sources remain usable.
-
-Availability changes do not add or delete source-model nodes and do not generate model-change events.
-These nodes do not advertise `NodeVersion`. This follows a live-proxy availability model.
-The merged warning is a specification-based edge case, not an emulation of a named commercial product.
-This simulation is for local testing, not production deployments.
-
-To build a local image and deploy it into a separate namespace of an existing WSL k3d cluster:
-
-```powershell
-.\tools\scripts\Deploy-LocalAggregationSimulation.ps1 -Namespace opcplc-aggregation -ClusterName aio-local -WslDistribution Ubuntu
-```
-
-Commit local changes first. The script tags the image with the commit, imports it without a registry push,
-and checks the running assembly hash. It does not redeploy the AIO runtime or change the current Kubernetes context.
-The service endpoint is `opc.tcp://opcplc-aggregation.opcplc-aggregation.svc.cluster.local:50000` for the namespace above.
+Unavailable subsystems report communication errors on access. Availability changes preserve NodeIds and do not generate model-change events.
 
 ## WoT-Con (OPC 10100-1)
 
