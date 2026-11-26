@@ -127,6 +127,9 @@ $containerId = $pod.status.containerStatuses[0].containerID -replace '^container
 $inspectionJson = & wsl.exe -d $WslDistribution --exec docker exec $pod.spec.nodeName crictl inspect $containerId
 if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect the running container.' }
 $root = ($inspectionJson | ConvertFrom-Json).info.runtimeSpec.root.path
+if (-not $root.StartsWith('/')) {
+    $root = "/run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/$containerId/$root"
+}
 $remoteHash = & wsl.exe -d $WslDistribution --exec docker exec $pod.spec.nodeName sha256sum "$root/app/opcplc.dll"
 if ($LASTEXITCODE -ne 0) { throw 'Cannot hash the running PLC assembly.' }
 $expectedHash = (Get-FileHash (Join-Path $publish 'opcplc.dll') -Algorithm SHA256).Hash
