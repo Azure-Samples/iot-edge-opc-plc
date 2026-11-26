@@ -39,13 +39,13 @@ public class AggregationSimulationTests : SimulatorTestsBase
         initial.References.Select(reference => reference.BrowseName.Name).Should().OnlyContain(name => name == "Device");
         initial.References.Select(reference => reference.NodeId.NamespaceIndex).Distinct().Should().HaveCount(3);
 
-        await SetAvailableAsync([2, 3], false).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, false).ConfigureAwait(false);
         BrowseResult partial = await BrowseAsync(LocalId("MergedData"), 0).ConfigureAwait(false);
         partial.StatusCode.Should().Be(StatusCodes.UncertainNotAllNodesAvailable);
         partial.References.Should().ContainSingle()
             .Which.NodeId.Should().Be(new ExpandedNodeId(SourceId(1, "Device")));
 
-        await SetAvailableAsync([1], false).ConfigureAwait(false);
+        await SetAvailabilityAsync(false, false, false).ConfigureAwait(false);
         BrowseResult empty = await BrowseAsync(LocalId("MergedData"), 0).ConfigureAwait(false);
         empty.StatusCode.Should().Be(StatusCodes.UncertainNotAllNodesAvailable);
         empty.References.Should().BeEmpty();
@@ -61,7 +61,7 @@ public class AggregationSimulationTests : SimulatorTestsBase
     public async Task PagedPartialBrowsePreservesReferencesAndReportsIncompleteness()
     {
         await ResetAsync().ConfigureAwait(false);
-        await SetAvailableAsync([2], false).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
 
         var references = new List<ReferenceDescription>();
         BrowseResult page = await BrowseAsync(LocalId("MergedData"), 1).ConfigureAwait(false);
@@ -89,7 +89,7 @@ public class AggregationSimulationTests : SimulatorTestsBase
     public async Task UnavailableSourceDoesNotBreakLocalDiagnosticsOrHealthyOperations()
     {
         await ResetAsync().ConfigureAwait(false);
-        await SetAvailableAsync([2], false).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
 
         BrowseResponse response = await Session.BrowseAsync(null, null, 0,
             [
@@ -116,29 +116,36 @@ public class AggregationSimulationTests : SimulatorTestsBase
 
         (await WriteValueAsync(SourceId(2, "Device.Temperature"), 42.0).ConfigureAwait(false))
             .Should().Be(StatusCodes.BadNoCommunication);
-        await SetAvailableAsync([2], true).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, true, true).ConfigureAwait(false);
         (await WriteValueAsync(SourceId(2, "Device.Temperature"), 42.0).ConfigureAwait(false))
             .Should().Be(StatusCodes.Good);
         (await ReadValueAsync<double>(SourceId(2, "Device.Temperature")).ConfigureAwait(false)).Should().Be(42.0);
     }
 
     [Test]
-    public async Task InvalidSubsystemSelectionIsAtomic()
+    public async Task SetAvailabilityControlsAllThreeSubsystems()
     {
         await ResetAsync().ConfigureAwait(false);
-        CallMethodResult result = await CallAsync("SetSubsystemAvailability",
-            [new Variant(new uint[] { 1, 4 }), new Variant(false)]).ConfigureAwait(false);
+        await SetAvailabilityAsync(false, true, false).ConfigureAwait(false);
+        BrowseResult onlySecond = await BrowseAsync(LocalId("MergedData"), 0).ConfigureAwait(false);
+        onlySecond.StatusCode.Should().Be(StatusCodes.UncertainNotAllNodesAvailable);
+        onlySecond.References.Should().ContainSingle()
+            .Which.NodeId.Should().Be(new ExpandedNodeId(SourceId(2, "Device")));
 
-        result.StatusCode.Should().Be(StatusCodes.BadOutOfRange);
-        (await BrowseAsync(LocalId("MergedData"), 0).ConfigureAwait(false))
-            .References.Should().HaveCount(3);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
+        BrowseResult firstAndThird = await BrowseAsync(LocalId("MergedData"), 0).ConfigureAwait(false);
+        firstAndThird.StatusCode.Should().Be(StatusCodes.UncertainNotAllNodesAvailable);
+        firstAndThird.References.Select(reference => reference.NodeId).Should().BeEquivalentTo(new[]
+        {
+            new ExpandedNodeId(SourceId(1, "Device")), new ExpandedNodeId(SourceId(3, "Device")),
+        });
     }
 
     [Test]
     public async Task MergedBrowseDoesNotWarnForReferencesThatDoNotDependOnSources()
     {
         await ResetAsync().ConfigureAwait(false);
-        await SetAvailableAsync([2], false).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
         BrowseDescription inverse = Description(LocalId("MergedData"));
         inverse.BrowseDirection = BrowseDirection.Inverse;
         BrowseDescription type = Description(LocalId("MergedData"));
@@ -166,7 +173,7 @@ public class AggregationSimulationTests : SimulatorTestsBase
         merged.ContinuationPoint.Should().NotBeNullOrEmpty();
         healthy.ContinuationPoint.Should().NotBeNullOrEmpty();
 
-        await SetAvailableAsync([2], false).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
 
         (await BrowseNextAsync(merged.ContinuationPoint).ConfigureAwait(false)).StatusCode
             .Should().Be(StatusCodes.BadContinuationPointInvalid);
@@ -188,13 +195,13 @@ public class AggregationSimulationTests : SimulatorTestsBase
             StartingNode = SourceId(2, "Device"),
             RelativePath = RelativePath.Parse($"/{index}:Temperature", Session.TypeTree),
         };
-        await SetAvailableAsync([2], false).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
         var unavailable = await Session.TranslateBrowsePathsToNodeIdsAsync(null, [path], CancellationToken.None)
             .ConfigureAwait(false);
         unavailable.Results[0].StatusCode.Should().Be(StatusCodes.BadNoMatch);
         unavailable.Results[0].Targets.Should().BeNullOrEmpty();
 
-        await SetAvailableAsync([2], true).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, true, true).ConfigureAwait(false);
         var available = await Session.TranslateBrowsePathsToNodeIdsAsync(null, [path], CancellationToken.None)
             .ConfigureAwait(false);
         available.Results[0].StatusCode.Should().Be(StatusCodes.Good);
@@ -250,10 +257,10 @@ public class AggregationSimulationTests : SimulatorTestsBase
             subscription.AddItems([valueItem, eventItem]);
             await subscription.ApplyChangesAsync().ConfigureAwait(false);
 
-            await SetAvailableAsync([3], false).ConfigureAwait(false);
+            await SetAvailabilityAsync(true, true, false).ConfigureAwait(false);
             DataValue bad = await unavailable.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             bad.Value.Should().BeNull();
-            await SetAvailableAsync([3], true).ConfigureAwait(false);
+            await SetAvailabilityAsync(true, true, true).ConfigureAwait(false);
             DataValue good = await recovered.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             good.Value.Should().Be(initial);
             await Task.Delay(300).ConfigureAwait(false);
@@ -316,10 +323,10 @@ public class AggregationSimulationTests : SimulatorTestsBase
         ResultMask = (uint)BrowseResultMask.All,
     };
 
-    private async Task SetAvailableAsync(uint[] subsystemIds, bool available)
+    private async Task SetAvailabilityAsync(bool subsystem1, bool subsystem2, bool subsystem3)
     {
-        CallMethodResult result = await CallAsync("SetSubsystemAvailability",
-            [new Variant(subsystemIds), new Variant(available)]).ConfigureAwait(false);
+        CallMethodResult result = await CallAsync("SetAvailability",
+            [new Variant(subsystem1), new Variant(subsystem2), new Variant(subsystem3)]).ConfigureAwait(false);
         result.StatusCode.Should().Be(StatusCodes.Good);
     }
 

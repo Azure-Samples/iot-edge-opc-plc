@@ -95,9 +95,9 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
                     true, subsystem.NamespaceIndex);
             }
 
-            MethodState setAvailable = CreateMethod(root, "SetSubsystemAvailability");
-            setAvailable.InputArguments = new PropertyState<Argument[]>(setAvailable) {
-                NodeId = new NodeId("SetSubsystemAvailability.InputArguments", NamespaceIndex),
+            MethodState setAvailability = CreateMethod(root, "SetAvailability");
+            setAvailability.InputArguments = new PropertyState<Argument[]>(setAvailability) {
+                NodeId = new NodeId("SetAvailability.InputArguments", NamespaceIndex),
                 BrowseName = BrowseNames.InputArguments,
                 DisplayName = BrowseNames.InputArguments,
                 TypeDefinitionId = VariableTypeIds.PropertyType,
@@ -106,11 +106,12 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
                 ValueRank = ValueRanks.OneDimension,
                 Value =
                 [
-                    new Argument { Name = "SubsystemIds", DataType = DataTypeIds.UInt32, ValueRank = ValueRanks.OneDimension },
-                    new Argument { Name = "Available", DataType = DataTypeIds.Boolean, ValueRank = ValueRanks.Scalar },
+                    new Argument { Name = "Subsystem1Available", DataType = DataTypeIds.Boolean, ValueRank = ValueRanks.Scalar },
+                    new Argument { Name = "Subsystem2Available", DataType = DataTypeIds.Boolean, ValueRank = ValueRanks.Scalar },
+                    new Argument { Name = "Subsystem3Available", DataType = DataTypeIds.Boolean, ValueRank = ValueRanks.Scalar },
                 ],
             };
-            setAvailable.OnCallMethod = SetSubsystemAvailability;
+            setAvailability.OnCallMethod = SetAvailability;
             CreateMethod(root, "Reset").OnCallMethod = Reset;
             AddPredefinedNode(SystemContext, root);
         }
@@ -226,25 +227,22 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
             source.NamespaceIndex == nodeId.NamespaceIndex || source.DataId == nodeId);
     }
 
-    private ServiceResult SetSubsystemAvailability(
+    private ServiceResult SetAvailability(
         ISystemContext context, MethodState method, IList<object> inputArguments, IList<object> outputArguments)
     {
-        if (inputArguments.Count != 2 || inputArguments[0] is not uint[] ids || inputArguments[1] is not bool available)
+        if (inputArguments.Count != 3 ||
+            inputArguments[0] is not bool subsystem1 ||
+            inputArguments[1] is not bool subsystem2 ||
+            inputArguments[2] is not bool subsystem3)
         {
             return StatusCodes.BadInvalidArgument;
         }
 
-        if (ids.Length == 0 || ids.Any(id => id is < 1 or > 3))
-        {
-            return StatusCodes.BadOutOfRange;
-        }
-
         lock (Lock)
         {
-            foreach (uint id in ids)
-            {
-                SetAvailable(_subsystems[(int)id - 1], available);
-            }
+            SetAvailable(_subsystems[0], subsystem1);
+            SetAvailable(_subsystems[1], subsystem2);
+            SetAvailable(_subsystems[2], subsystem3);
         }
 
         return ServiceResult.Good;

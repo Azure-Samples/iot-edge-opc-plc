@@ -276,8 +276,10 @@ The source model contains a `Device` object, its `DeviceType`, writable `Tempera
 and a read-only `Temperature/Unit` property.
 The sources intentionally reuse identifier strings and browse names in separate namespaces.
 
-Call `SetSubsystemAvailability` on `AggregationSimulation` with a `UInt32[]` of IDs 1-3 and a Boolean availability.
-Invalid or empty selections fail without changing any source. Repeating the current state does nothing.
+Call `SetAvailability` on `AggregationSimulation` with three scalar Boolean arguments:
+`Subsystem1Available`, `Subsystem2Available`, and `Subsystem3Available`.
+The method applies all three values atomically. `true` makes a source available; `false` makes it unavailable.
+Repeating the current state does nothing.
 Call `Reset` to restore availability for all sources. Values and NodeIds survive outages and resets.
 Control methods remain accessible and can run through a separate test-fixture session.
 
