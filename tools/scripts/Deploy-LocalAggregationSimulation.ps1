@@ -55,9 +55,10 @@ $archive = Join-Path $output "$version.tar.gz"
     --output $publish -t:PublishContainer "-p:ContainerRepository=$name" "-p:ContainerImageTag=$version" `
     "-p:ContainerArchiveOutputPath=$archive"
 if ($LASTEXITCODE -ne 0) { throw 'PLC image build failed.' }
-$linuxArchive = (& wsl.exe -d $WslDistribution -- wslpath -a $archive).Trim()
-if ($LASTEXITCODE -ne 0) { throw 'Cannot resolve the image archive inside WSL.' }
-& wsl.exe -d $WslDistribution -- k3d image import $linuxArchive --cluster $ClusterName
+$linuxArchive = & wsl.exe -d $WslDistribution --exec wslpath -a $archive
+if ($LASTEXITCODE -ne 0 -or -not $linuxArchive) { throw 'Cannot resolve the image archive inside WSL.' }
+$linuxArchive = $linuxArchive.Trim()
+& wsl.exe -d $WslDistribution --exec k3d image import $linuxArchive --cluster $ClusterName
 if ($LASTEXITCODE -ne 0) { throw 'Image import failed; no workload has been changed.' }
 
 $labels = @{ 'app.kubernetes.io/name' = $name; 'app.kubernetes.io/part-of' = $name }
@@ -123,10 +124,10 @@ $pod = ($podsJson | ConvertFrom-Json).items |
     Select-Object -First 1
 if (-not $pod) { throw 'No ready pod runs the expected image.' }
 $containerId = $pod.status.containerStatuses[0].containerID -replace '^containerd://', ''
-$inspectionJson = & wsl.exe -d $WslDistribution -- docker exec $pod.spec.nodeName crictl inspect $containerId
+$inspectionJson = & wsl.exe -d $WslDistribution --exec docker exec $pod.spec.nodeName crictl inspect $containerId
 if ($LASTEXITCODE -ne 0) { throw 'Cannot inspect the running container.' }
 $root = ($inspectionJson | ConvertFrom-Json).info.runtimeSpec.root.path
-$remoteHash = & wsl.exe -d $WslDistribution -- docker exec $pod.spec.nodeName sha256sum "$root/app/opcplc.dll"
+$remoteHash = & wsl.exe -d $WslDistribution --exec docker exec $pod.spec.nodeName sha256sum "$root/app/opcplc.dll"
 if ($LASTEXITCODE -ne 0) { throw 'Cannot hash the running PLC assembly.' }
 $expectedHash = (Get-FileHash (Join-Path $publish 'opcplc.dll') -Algorithm SHA256).Hash
 if (($remoteHash -split '\s+')[0] -ne $expectedHash) {
