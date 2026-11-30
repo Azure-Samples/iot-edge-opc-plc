@@ -1,6 +1,7 @@
 namespace OpcPlc.Tests;
 
 using FluentAssertions;
+using FluentAssertions.Execution;
 using NUnit.Framework;
 using Opc.Ua;
 using Opc.Ua.Client;
@@ -111,6 +112,288 @@ public class AggregationSimulationTests : SimulatorTestsBase
         });
     }
 
+    [TestCase(0u)]
+    [TestCase(1u)]
+    public async Task PartialBrowseHonorsMetadataAndFiltersOnEveryPage(uint pageSize)
+    {
+        await ResetAsync().ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
+        ExpandedNodeId[] devices = [new(SourceId(1, "Device")), new(SourceId(3, "Device"))];
+        ExpandedNodeId folderType = new(ObjectTypeIds.FolderType);
+        BrowseDescription all = Description(LocalId("MergedData"));
+        all.ReferenceTypeId = NodeId.Null;
+        BrowseDescription objects = Description(LocalId("MergedData"));
+        objects.ReferenceTypeId = NodeId.Null;
+        objects.NodeClassMask = (uint)(NodeClass.Object | NodeClass.Variable);
+        BrowseDescription names = Description(LocalId("MergedData"));
+        names.ReferenceTypeId = NodeId.Null;
+        names.ResultMask = (uint)BrowseResultMask.BrowseName;
+        BrowseDescription ids = Description(LocalId("MergedData"));
+        ids.ReferenceTypeId = NodeId.Null;
+        ids.ResultMask = 0;
+
+        using var assertions = new AssertionScope();
+        foreach (BrowseDescription description in new[] { all, objects, names, ids })
+        {
+            BrowseResult first = await BrowseAsync(description, pageSize).ConfigureAwait(false);
+            List<ReferenceDescription> references = await ReadPagesAsync(
+                first, pageSize, StatusCodes.UncertainNotAllNodesAvailable).ConfigureAwait(false);
+            references.Select(reference => reference.NodeId).Should().BeEquivalentTo(
+                description == objects ? devices : devices.Append(folderType));
+            foreach (ReferenceDescription reference in references)
+            {
+                bool isType = reference.NodeId == folderType;
+                if (description != ids)
+                {
+                    reference.BrowseName.Should().Be(isType
+                        ? new QualifiedName("FolderType")
+                        : new QualifiedName("Device", reference.NodeId.NamespaceIndex));
+                }
+
+                if (description == names || description == ids)
+                {
+                    LocalizedText.IsNullOrEmpty(reference.DisplayName).Should().BeTrue();
+                    reference.NodeClass.Should().Be(NodeClass.Unspecified);
+                    reference.TypeDefinition.IsNull.Should().BeTrue();
+                    NodeId.IsNull(reference.ReferenceTypeId).Should().BeTrue();
+                }
+                else
+                {
+                    reference.NodeClass.Should().Be(isType ? NodeClass.ObjectType : NodeClass.Object);
+                    reference.DisplayName.Text.Should().Be(isType ? "FolderType"
+                        : $"Subsystem {(reference.NodeId == devices[0] ? 1 : 3)} device");
+                    if (isType)
+                    {
+                        reference.TypeDefinition.IsNull.Should().BeTrue();
+                    }
+                    else
+                    {
+                        reference.TypeDefinition.Should().Be(new ExpandedNodeId(
+                            new NodeId("DeviceType", reference.NodeId.NamespaceIndex)));
+                    }
+                }
+            }
+        }
+    }
+
+    [Test]
+    public async Task UnavailableSourceMetadataReadsMatchAnInitialMonitoredSample()
+    {
+        await ResetAsync().ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
+        NodeId temperature = SourceId(2, "Device.Temperature");
+        DataValue cached = await ReadDataValueAsync(temperature).ConfigureAwait(false);
+        FireTimersWithPeriod(TimeSpan.FromSeconds(1), 2);
+        var sample = new TaskCompletionSource<DataValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sourceSample = new TaskCompletionSource<DataValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var subscription = new Subscription(Session.DefaultSubscription) { PublishingInterval = 100 };
+        Session.AddSubscription(subscription);
+        await subscription.CreateAsync().ConfigureAwait(false);
+        try
+        {
+            var item = new MonitoredItem(subscription.DefaultItem) {
+                StartNodeId = temperature,
+                AttributeId = Attributes.DataType,
+                SamplingInterval = 100,
+            };
+            item.Notification += (monitored, _) => {
+                foreach (DataValue value in monitored.DequeueValues())
+                {
+                    sample.TrySetResult(value);
+                }
+            };
+            var sourceItem = new MonitoredItem(subscription.DefaultItem) {
+                StartNodeId = temperature,
+                AttributeId = Attributes.Value,
+                SamplingInterval = 100,
+            };
+            sourceItem.Notification += (monitored, _) => {
+                foreach (DataValue value in monitored.DequeueValues())
+                {
+                    sourceSample.TrySetResult(value);
+                }
+            };
+            subscription.AddItems([item, sourceItem]);
+            await subscription.ApplyChangesAsync().ConfigureAwait(false);
+            DataValue initial = await sample.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            initial.StatusCode.Should().Be(StatusCodes.Good);
+            initial.Value.Should().Be(DataTypeIds.Double);
+            DataValue initialSource = await sourceSample.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            initialSource.StatusCode.Should().Be(StatusCodes.UncertainNoCommunicationLastUsableValue);
+            initialSource.Value.Should().Be(cached.Value);
+            initialSource.SourceTimestamp.Should().Be(cached.SourceTimestamp);
+
+            using var assertions = new AssertionScope();
+            foreach (double maxAge in new double[] { 0, int.MaxValue })
+            {
+                ReadResponse response = await Session.ReadAsync(null, maxAge, TimestampsToReturn.Both,
+                    [new ReadValueId { NodeId = temperature, AttributeId = Attributes.DataType }],
+                    CancellationToken.None).ConfigureAwait(false);
+                response.ResponseHeader.ServiceResult.Should().Be(StatusCodes.Good);
+                response.Results[0].StatusCode.Should().Be(StatusCodes.Good, "registered metadata remains available");
+                response.Results[0].Value.Should().Be(initial.Value);
+                response.Results[0].SourceTimestamp.Should().Be(DateTime.MinValue);
+            }
+        }
+        finally
+        {
+            await subscription.DeleteAsync(true).ConfigureAwait(false);
+            await Session.RemoveSubscriptionAsync(subscription).ConfigureAwait(false);
+        }
+    }
+
+    [Test]
+    public async Task UnavailableSourcePreservesNodeAttributeAndWriteValidation()
+    {
+        await ResetAsync().ConfigureAwait(false);
+        NodeId staticValue = SourceId(2, "Device.StaticValue");
+        double initial = await ReadValueAsync<double>(staticValue).ConfigureAwait(false);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
+        NodeId missing = SourceId(2, "Missing");
+        ReadResponse read = await Session.ReadAsync(null, 0, TimestampsToReturn.Both,
+            [
+                new ReadValueId { NodeId = missing, AttributeId = Attributes.Value },
+                new ReadValueId { NodeId = SourceId(2, "Device"), AttributeId = Attributes.DataType },
+            ], CancellationToken.None).ConfigureAwait(false);
+        WriteResponse write = await Session.WriteAsync(null,
+            [
+                new WriteValue { NodeId = missing, AttributeId = Attributes.Value, Value = new DataValue(1.0) },
+                new WriteValue { NodeId = staticValue,
+                    AttributeId = Attributes.Value, Value = new DataValue("wrong type") },
+                new WriteValue { NodeId = SourceId(2, "Device.Temperature.Unit"),
+                    AttributeId = Attributes.Value, Value = new DataValue("K") },
+                new WriteValue { NodeId = staticValue, AttributeId = Attributes.DisplayName,
+                    Value = new DataValue(new LocalizedText("changed")) },
+                new WriteValue { NodeId = staticValue,
+                    AttributeId = Attributes.Value, Value = new DataValue(initial + 1.0) },
+            ], CancellationToken.None).ConfigureAwait(false);
+        using (new AssertionScope())
+        {
+            read.ResponseHeader.ServiceResult.Should().Be(StatusCodes.Good);
+            read.Results[0].StatusCode.Should().Be(StatusCodes.BadNodeIdUnknown);
+            read.Results[1].StatusCode.Should().Be(StatusCodes.BadAttributeIdInvalid);
+            write.ResponseHeader.ServiceResult.Should().Be(StatusCodes.Good);
+            write.Results.Should().Equal(new StatusCode[] {
+                StatusCodes.BadNodeIdUnknown, StatusCodes.BadTypeMismatch, StatusCodes.BadNotWritable,
+                StatusCodes.BadNotWritable, StatusCodes.BadNoCommunication,
+            });
+        }
+
+        await ResetAsync().ConfigureAwait(false);
+        (await ReadValueAsync<double>(staticValue).ConfigureAwait(false)).Should().Be(initial);
+        (await WriteValueAsync(staticValue, 123.5).ConfigureAwait(false)).Should().Be(StatusCodes.Good);
+        (await ReadValueAsync<double>(staticValue).ConfigureAwait(false)).Should().Be(123.5);
+    }
+
+    [Test]
+    public async Task UnavailableSourceValuesKeepLastGoodDataAndTimestampsThroughHiddenTicks()
+    {
+        await ResetAsync().ConfigureAwait(false);
+        NodeId staticValue = SourceId(2, "Device.StaticValue");
+        (await WriteValueAsync(staticValue, 321.5).ConfigureAwait(false)).Should().Be(StatusCodes.Good);
+        FireTimersWithPeriod(TimeSpan.FromSeconds(1), 1);
+        ReadValueIdCollection requests = new[] { "Device.Temperature", "Device.Pressure", "Device.Running",
+            "Device.StaticValue", "Device.Temperature.Unit" }.Select(identifier => new ReadValueId {
+                NodeId = SourceId(2, identifier),
+                AttributeId = Attributes.Value,
+            }).ToArray();
+        requests.Add(new ReadValueId {
+            NodeId = SourceId(2, "Device.Temperature.Unit"),
+            AttributeId = Attributes.Value,
+            IndexRange = "0:2",
+        });
+        requests.Add(new ReadValueId {
+            NodeId = SourceId(2, "Device.Temperature"),
+            AttributeId = Attributes.Value,
+            IndexRange = "0",
+        });
+        ReadResponse healthy = await Session.ReadAsync(
+            null, 0, TimestampsToReturn.Both, requests, CancellationToken.None).ConfigureAwait(false);
+        healthy.Results.Take(6).Should().OnlyContain(value => value.StatusCode == StatusCodes.Good);
+        healthy.Results[5].Value.Should().Be("deg");
+        healthy.Results[6].StatusCode.Should().Be(StatusCodes.BadIndexRangeNoData);
+        await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
+
+        using (new AssertionScope())
+        {
+            foreach (double maxAge in new double[] { 0, int.MaxValue })
+            {
+                FireTimersWithPeriod(TimeSpan.FromSeconds(1), 3);
+                ReadResponse unavailable = await Session.ReadAsync(
+                    null, maxAge, TimestampsToReturn.Both, requests, CancellationToken.None).ConfigureAwait(false);
+                unavailable.ResponseHeader.ServiceResult.Should().Be(StatusCodes.Good);
+                for (int index = 0; index < 6; index++)
+                {
+                    DataValue value = unavailable.Results[index];
+                    value.StatusCode.Should().Be(StatusCodes.UncertainNoCommunicationLastUsableValue);
+                    value.Value.Should().Be(healthy.Results[index].Value);
+                    value.SourceTimestamp.Should().Be(healthy.Results[index].SourceTimestamp);
+                    value.SourceTimestamp.Should().NotBe(DateTime.MinValue);
+                    value.ServerTimestamp.Should().BeOnOrAfter(healthy.Results[index].ServerTimestamp);
+                }
+
+                unavailable.Results[6].StatusCode.Should().Be(StatusCodes.BadIndexRangeNoData);
+            }
+        }
+
+        await ResetAsync().ConfigureAwait(false);
+        ReadResponse recovered = await Session.ReadAsync(
+            null, 0, TimestampsToReturn.Both, requests, CancellationToken.None).ConfigureAwait(false);
+        recovered.Results.Take(6).Should().OnlyContain(value => value.StatusCode == StatusCodes.Good);
+        recovered.Results[0].Value.Should().NotBe(healthy.Results[0].Value);
+        recovered.Results[0].SourceTimestamp.Should().BeAfter(healthy.Results[0].SourceTimestamp);
+        recovered.Results[3].Value.Should().Be(321.5);
+        recovered.Results[4].Value.Should().Be("degC");
+    }
+
+    [Test]
+    public async Task OutageDuringTickRetainsValueWithItsOwnTimestamp()
+    {
+        await ResetAsync().ConfigureAwait(false);
+        NodeId temperature = SourceId(2, "Device.Temperature");
+        DataValue before = await ReadDataValueAsync(temperature).ConfigureAwait(false);
+        var handle = (Opc.Ua.Server.NodeHandle)PlcServer.CurrentInstance.NodeManager
+            .GetManagerHandle(temperature, out Opc.Ua.Server.INodeManager _);
+        var node = (BaseVariableState)handle.Node;
+        using var valueWritten = new SemaphoreSlim(0);
+        using var release = new ManualResetEventSlim();
+        int tickThread = 0;
+        int blocked = 0;
+        ClockRead = () => {
+            if (Environment.CurrentManagedThreadId == tickThread && !Equals(node.Value, before.Value) &&
+                Interlocked.Exchange(ref blocked, 1) == 0)
+            {
+                valueWritten.Release();
+                release.Wait(TimeSpan.FromSeconds(30));
+            }
+        };
+        Task tick = Task.Factory.StartNew(() => {
+            tickThread = Environment.CurrentManagedThreadId;
+            FireTimersWithPeriod(TimeSpan.FromSeconds(1), 1);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Task outage = Task.CompletedTask;
+        try
+        {
+            (await valueWritten.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false)).Should().BeTrue();
+            outage = SetAvailabilityAsync(true, false, true);
+            await Task.WhenAny(outage, Task.Delay(500)).ConfigureAwait(false);
+        }
+        finally
+        {
+            ClockRead = null;
+            release.Set();
+        }
+
+        await Task.WhenAll(tick, outage).ConfigureAwait(false);
+        DataValue retained = await ReadDataValueAsync(temperature).ConfigureAwait(false);
+        await ResetAsync().ConfigureAwait(false);
+        DataValue after = await ReadDataValueAsync(temperature).ConfigureAwait(false);
+        retained.StatusCode.Should().Be(StatusCodes.UncertainNoCommunicationLastUsableValue);
+        (retained.Value, retained.SourceTimestamp).Should().BeOneOf(
+            [(before.Value, before.SourceTimestamp), (after.Value, after.SourceTimestamp)],
+            "a retained value keeps the source timestamp of its own sample");
+    }
+
     [Test]
     public async Task UnavailableSourceDoesNotBreakLocalDiagnosticsOrHealthyOperations()
     {
@@ -135,7 +418,8 @@ public class AggregationSimulationTests : SimulatorTestsBase
                 new ReadValueId { NodeId = SourceId(1, "Device.Temperature"), AttributeId = Attributes.Value },
                 new ReadValueId { NodeId = LocalId("Subsystem2.ConnectionStatus"), AttributeId = Attributes.Value },
             ], CancellationToken.None).ConfigureAwait(false);
-        read.Results[0].StatusCode.Should().Be(StatusCodes.BadNoCommunication);
+        read.Results[0].StatusCode.Should().Be(StatusCodes.Good);
+        read.Results[0].Value.Should().Be(DataTypeIds.Double);
         read.Results[1].StatusCode.Should().Be(StatusCodes.Good);
         read.Results[2].StatusCode.Should().Be(StatusCodes.Good);
         read.Results[2].Value.Should().Be(new StatusCode(StatusCodes.BadNoCommunication));
@@ -191,29 +475,47 @@ public class AggregationSimulationTests : SimulatorTestsBase
     }
 
     [Test]
-    public async Task AvailabilityChangeInvalidatesOnlyAffectedContinuationPoints()
+    public async Task AvailabilityChangesPreserveExistingEnumerationSnapshots()
     {
         await ResetAsync().ConfigureAwait(false);
+        List<ReferenceDescription> expectedMerged = (await BrowseAsync(LocalId("MergedData"), 0)
+            .ConfigureAwait(false)).References.ToList();
+        List<ReferenceDescription> expectedSource = (await BrowseAsync(SourceId(2, "Device"), 0)
+            .ConfigureAwait(false)).References.ToList();
         BrowseResult merged = await BrowseAsync(LocalId("MergedData"), 1).ConfigureAwait(false);
-        BrowseResult healthy = await BrowseAsync(SourceId(1, "Device"), 1).ConfigureAwait(false);
+        BrowseResult healthy = await BrowseAsync(SourceId(2, "Device"), 1).ConfigureAwait(false);
         merged.ContinuationPoint.Should().NotBeNullOrEmpty();
         healthy.ContinuationPoint.Should().NotBeNullOrEmpty();
 
         await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
 
-        (await BrowseNextAsync(merged.ContinuationPoint).ConfigureAwait(false)).StatusCode
-            .Should().Be(StatusCodes.BadContinuationPointInvalid);
-        BrowseResult continued = await BrowseNextAsync(healthy.ContinuationPoint).ConfigureAwait(false);
-        continued.StatusCode.Should().Be(StatusCodes.Good);
-        if (continued.ContinuationPoint is { Length: > 0 })
-        {
-            await Session.BrowseNextAsync(null, true, [continued.ContinuationPoint], CancellationToken.None)
-                .ConfigureAwait(false);
-        }
+        List<ReferenceDescription> originalMerged = await ReadPagesAsync(merged, 1, StatusCodes.Good)
+            .ConfigureAwait(false);
+        List<ReferenceDescription> originalSource = await ReadPagesAsync(healthy, 1, StatusCodes.Good)
+            .ConfigureAwait(false);
+        originalMerged.Select(reference => reference.NodeId).Should()
+            .BeEquivalentTo(expectedMerged.Select(reference => reference.NodeId));
+        originalSource.Select(reference => reference.NodeId).Should()
+            .BeEquivalentTo(expectedSource.Select(reference => reference.NodeId));
+        (await BrowseAsync(SourceId(2, "Device"), 0).ConfigureAwait(false)).StatusCode
+            .Should().Be(StatusCodes.BadCommunicationError);
+
+        BrowseResult partial = await BrowseAsync(LocalId("MergedData"), 1).ConfigureAwait(false);
+        partial.ContinuationPoint.Should().NotBeNullOrEmpty();
+        await ResetAsync().ConfigureAwait(false);
+        List<ReferenceDescription> originalPartial = await ReadPagesAsync(
+            partial, 1, StatusCodes.UncertainNotAllNodesAvailable).ConfigureAwait(false);
+        originalPartial.Select(reference => reference.NodeId).Should().BeEquivalentTo(new[] {
+            new ExpandedNodeId(SourceId(1, "Device")), new ExpandedNodeId(SourceId(3, "Device")),
+        });
+        BrowseResult current = await BrowseAsync(LocalId("MergedData"), 0).ConfigureAwait(false);
+        current.StatusCode.Should().Be(StatusCodes.Good);
+        current.References.Select(reference => reference.NodeId).Should()
+            .BeEquivalentTo(expectedMerged.Select(reference => reference.NodeId));
     }
 
     [Test]
-    public async Task BrowsePathsRespectSourceAvailability()
+    public async Task BrowsePathsResolveLocalRelationshipsAndFilterUnavailableMergedTargets()
     {
         await ResetAsync().ConfigureAwait(false);
         ushort index = SourceId(2, "Device").NamespaceIndex;
@@ -222,51 +524,76 @@ public class AggregationSimulationTests : SimulatorTestsBase
             RelativePath = RelativePath.Parse($"/{index}:Temperature", Session.TypeTree),
         };
         await SetAvailabilityAsync(true, false, true).ConfigureAwait(false);
-        var unavailable = await Session.TranslateBrowsePathsToNodeIdsAsync(null, [path], CancellationToken.None)
-            .ConfigureAwait(false);
-        unavailable.Results[0].StatusCode.Should().Be(StatusCodes.BadNoMatch);
-        unavailable.Results[0].Targets.Should().BeNullOrEmpty();
+        var missing = new BrowsePath {
+            StartingNode = SourceId(2, "Device"),
+            RelativePath = RelativePath.Parse($"/{index}:Missing", Session.TypeTree),
+        };
+        var merged = new BrowsePath {
+            StartingNode = LocalId("MergedData"),
+            RelativePath = RelativePath.Parse($"/{index}:Device", Session.TypeTree),
+        };
+        var unavailable = await Session.TranslateBrowsePathsToNodeIdsAsync(
+            null, [path, missing, merged], CancellationToken.None).ConfigureAwait(false);
+        using (new AssertionScope())
+        {
+            unavailable.ResponseHeader.ServiceResult.Should().Be(StatusCodes.Good);
+            unavailable.Results[0].StatusCode.Should().Be(StatusCodes.Good);
+            unavailable.Results[0].Targets.Should().ContainSingle().Which.TargetId
+                .Should().Be(new ExpandedNodeId(SourceId(2, "Device.Temperature")));
+            unavailable.Results.Skip(1).Should().OnlyContain(result => result.StatusCode == StatusCodes.BadNoMatch);
+            unavailable.Results.Skip(1).Should().OnlyContain(result => result.Targets.Count == 0);
+        }
 
         await SetAvailabilityAsync(true, true, true).ConfigureAwait(false);
-        var available = await Session.TranslateBrowsePathsToNodeIdsAsync(null, [path], CancellationToken.None)
+        var available = await Session.TranslateBrowsePathsToNodeIdsAsync(null, [path, merged], CancellationToken.None)
             .ConfigureAwait(false);
         available.Results[0].StatusCode.Should().Be(StatusCodes.Good);
         available.Results[0].Targets.Should().ContainSingle().Which.TargetId
             .Should().Be(new ExpandedNodeId(SourceId(2, "Device.Temperature")));
+        available.Results[1].StatusCode.Should().Be(StatusCodes.Good);
+        available.Results[1].Targets.Should().ContainSingle().Which.TargetId
+            .Should().Be(new ExpandedNodeId(SourceId(2, "Device")));
     }
 
     [Test]
     public async Task SourceSubscriptionReportsOutageAndRecoveryWithoutModelChanges()
     {
         await ResetAsync().ConfigureAwait(false);
-        double initial = await ReadValueAsync<double>(SourceId(3, "Device.Temperature")).ConfigureAwait(false);
-        var unavailable = new TaskCompletionSource<DataValue>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var recovered = new TaskCompletionSource<DataValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        NodeId[] nodes = [SourceId(3, "Device.Temperature"), SourceId(3, "Device.StaticValue"),
+            SourceId(3, "Device.Temperature.Unit")];
+        var unavailable = nodes.ToDictionary(node => node,
+            _ => new TaskCompletionSource<DataValue>(TaskCreationOptions.RunContinuationsAsynchronously));
+        var recovered = nodes.ToDictionary(node => node,
+            _ => new TaskCompletionSource<DataValue>(TaskCreationOptions.RunContinuationsAsynchronously));
         var modelChanged = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var subscription = new Subscription(Session.DefaultSubscription) { PublishingInterval = 100 };
         Session.AddSubscription(subscription);
         await subscription.CreateAsync().ConfigureAwait(false);
         try
         {
-            var valueItem = new MonitoredItem(subscription.DefaultItem) {
-                StartNodeId = SourceId(3, "Device.Temperature"),
-                AttributeId = Attributes.Value,
-                SamplingInterval = 100,
-                QueueSize = 10,
-            };
-            valueItem.Notification += (item, _) => {
-                foreach (DataValue value in item.DequeueValues())
-                {
-                    if (value.StatusCode == StatusCodes.BadNoCommunication)
+            foreach (NodeId node in nodes)
+            {
+                var valueItem = new MonitoredItem(subscription.DefaultItem) {
+                    StartNodeId = node,
+                    AttributeId = Attributes.Value,
+                    SamplingInterval = 100,
+                    QueueSize = 10,
+                };
+                valueItem.Notification += (item, _) => {
+                    foreach (DataValue value in item.DequeueValues())
                     {
-                        unavailable.TrySetResult(value);
+                        if (!StatusCode.IsGood(value.StatusCode))
+                        {
+                            unavailable[node].TrySetResult(value);
+                        }
+                        else if (StatusCode.IsGood(value.StatusCode) && unavailable[node].Task.IsCompleted)
+                        {
+                            recovered[node].TrySetResult(value);
+                        }
                     }
-                    else if (StatusCode.IsGood(value.StatusCode) && unavailable.Task.IsCompleted)
-                    {
-                        recovered.TrySetResult(value);
-                    }
-                }
-            };
+                };
+                subscription.AddItem(valueItem);
+            }
             var filter = new EventFilter();
             filter.SelectClauses.Add(new SimpleAttributeOperand {
                 TypeDefinitionId = ObjectTypeIds.BaseEventType,
@@ -280,16 +607,31 @@ public class AggregationSimulationTests : SimulatorTestsBase
                 Filter = filter,
             };
             eventItem.Notification += (_, _) => modelChanged.TrySetResult(true);
-            subscription.AddItems([valueItem, eventItem]);
+            subscription.AddItem(eventItem);
             await subscription.ApplyChangesAsync().ConfigureAwait(false);
 
             await SetAvailabilityAsync(true, true, false).ConfigureAwait(false);
-            DataValue bad = await unavailable.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            bad.Value.Should().BeNull();
+            DataValue[] cached = await Task.WhenAll(nodes.Select(node => unavailable[node].Task))
+                .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            cached.Should().OnlyContain(
+                value => value.StatusCode == StatusCodes.UncertainNoCommunicationLastUsableValue);
+            cached.Should().OnlyContain(value => value.Value != null && value.SourceTimestamp != DateTime.MinValue);
             FireTimersWithPeriod(TimeSpan.FromSeconds(1), 1);
+            for (int index = 0; index < nodes.Length; index++)
+            {
+                DataValue frozen = await ReadDataValueAsync(nodes[index]).ConfigureAwait(false);
+                frozen.StatusCode.Should().Be(StatusCodes.UncertainNoCommunicationLastUsableValue);
+                frozen.Value.Should().Be(cached[index].Value);
+                frozen.SourceTimestamp.Should().Be(cached[index].SourceTimestamp);
+            }
+
             await SetAvailabilityAsync(true, true, true).ConfigureAwait(false);
-            DataValue good = await recovered.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            good.Value.Should().NotBe(initial, "the source continues simulating while its connection is unavailable");
+            DataValue[] good = await Task.WhenAll(nodes.Select(node => recovered[node].Task))
+                .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            good.Should().OnlyContain(value => value.StatusCode == StatusCodes.Good);
+            good[0].Value.Should().NotBe(cached[0].Value, "the source continues simulating during the outage");
+            good[1].Value.Should().Be(cached[1].Value);
+            good[2].Value.Should().Be("degC");
             await Task.Delay(300).ConfigureAwait(false);
             modelChanged.Task.IsCompleted.Should().BeFalse("source recovery does not change the source model");
         }
@@ -305,12 +647,41 @@ public class AggregationSimulationTests : SimulatorTestsBase
     private NodeId SourceId(int sourceId, string identifier)
         => NodeId.Create(identifier, $"{AggregationNamespace}/Subsystem{sourceId}", Session.NamespaceUris);
 
-    private async Task<BrowseResult> BrowseAsync(NodeId nodeId, uint pageSize)
+    private Task<BrowseResult> BrowseAsync(NodeId nodeId, uint pageSize)
+        => BrowseAsync(Description(nodeId), pageSize);
+
+    private async Task<BrowseResult> BrowseAsync(BrowseDescription description, uint pageSize)
     {
         BrowseResponse response = await Session.BrowseAsync(
-            null, null, pageSize, [Description(nodeId)], CancellationToken.None).ConfigureAwait(false);
+            null, null, pageSize, [description], CancellationToken.None).ConfigureAwait(false);
         response.ResponseHeader.ServiceResult.Should().Be(StatusCodes.Good);
         return response.Results.Should().ContainSingle().Subject;
+    }
+
+    private async Task<List<ReferenceDescription>> ReadPagesAsync(
+        BrowseResult page, uint pageSize, StatusCode terminalStatus)
+    {
+        var references = new List<ReferenceDescription>();
+        for (int attempt = 0; attempt < 16; attempt++)
+        {
+            if (pageSize != 0)
+            {
+                page.References.Count.Should().BeLessThanOrEqualTo((int)pageSize);
+            }
+
+            references.AddRange(page.References);
+            if (page.ContinuationPoint is not { Length: > 0 })
+            {
+                page.StatusCode.Should().Be(terminalStatus);
+                return references;
+            }
+
+            page.StatusCode.Should().Be(StatusCodes.Good, "unfinished Browse results must remain Good");
+            page = await BrowseNextAsync(page.ContinuationPoint).ConfigureAwait(false);
+        }
+
+        page.ContinuationPoint.Should().BeNullOrEmpty("the bounded fixture must finish enumerating");
+        return references;
     }
 
     [TestFixture]

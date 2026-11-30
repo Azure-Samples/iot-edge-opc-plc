@@ -14,7 +14,6 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
     private readonly List<Subsystem> _subsystems = [];
     private readonly List<IDisposable> _simulations = [];
     private NodeId _mergedDataId;
-    private int _revision;
 
     public AggregationSimulationNodeManager(
         IServerInternal server, ApplicationConfiguration configuration, TimeService timeService)
@@ -100,8 +99,9 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
                     AccessLevel = AccessLevels.CurrentRead,
                     UserAccessLevel = AccessLevels.CurrentRead,
                     Value = "degC",
+                    Timestamp = _timeService.UtcNow(),
                     OnCreateBrowser = CreateSourceBrowser,
-                    OnSimpleReadValue = ReadSourceValue,
+                    OnReadValue = ReadSourceValue,
                 };
                 temperature.AddChild(unit);
                 subsystem.Variables.Add(unit);
@@ -145,9 +145,14 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
     private void StartSimulation<T>(Subsystem subsystem, string identifier, Func<T, T> update)
     {
         var variable = FindPredefinedNode<BaseDataVariableState>(new NodeId(identifier, subsystem.NamespaceIndex));
-        var simulation = new SimulatedVariableNode<T>(SystemContext, variable, _timeService);
-        _simulations.Add(simulation);
-        simulation.Start(update, 1000);
+        _simulations.Add(_timeService.NewTimer((_, _) => {
+            lock (Lock)
+            {
+                variable.Value = update((T)variable.Value);
+                variable.Timestamp = _timeService.UtcNow();
+                variable.ClearChangeMasks(SystemContext, false);
+            }
+        }, 1000));
     }
 
     public override void Browse(
@@ -156,71 +161,49 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
         lock (Lock)
         {
             NodeHandle handle = IsHandleInNamespace(continuationPoint.NodeToBrowse);
-            Subsystem subsystem = FindSubsystem(handle?.NodeId);
-            bool merged = handle?.NodeId == _mergedDataId && BrowsesSourceObjects(continuationPoint);
-            if (merged || subsystem is not null)
+            if (continuationPoint.Data is null)
             {
-                int revision = merged ? _revision : subsystem.Revision;
-                if (continuationPoint.Data is null)
-                {
-                    continuationPoint.Index = revision;
-                }
-                else if (continuationPoint.Index != revision)
-                {
-                    continuationPoint.Dispose();
-                    continuationPoint = null;
-                    throw new ServiceResultException(StatusCodes.BadContinuationPointInvalid);
-                }
+                bool merged = handle?.NodeId == _mergedDataId && BrowsesSourceObjects(continuationPoint);
+                continuationPoint.Index = merged && _subsystems.Any(source => !source.Available) ? 1 : 0;
             }
 
+            bool incomplete = continuationPoint.Index != 0;
             base.Browse(context, ref continuationPoint, references);
-            if (merged && continuationPoint is null && _subsystems.Any(source => !source.Available))
+            if (incomplete && continuationPoint is null)
             {
                 throw new ServiceResultException(StatusCodes.UncertainNotAllNodesAvailable);
             }
         }
     }
 
-    public override void Read(
-        OperationContext context, double maxAge, IList<ReadValueId> nodesToRead,
-        IList<DataValue> values, IList<ServiceResult> errors)
+    protected override ReferenceDescription GetReferenceDescription(
+        ServerSystemContext context, Dictionary<NodeId, NodeState> cache,
+        IReference reference, ContinuationPoint continuationPoint)
     {
-        lock (Lock)
+        ReferenceDescription description = base.GetReferenceDescription(context, cache, reference, continuationPoint);
+        if (description is not { Unfiltered: true } || description.NodeId.IsAbsolute)
         {
-            for (int index = 0; index < nodesToRead.Count; index++)
-            {
-                ReadValueId request = nodesToRead[index];
-                if (!request.Processed && FindSubsystem(request.NodeId) is { Available: false })
-                {
-                    request.Processed = true;
-                    values[index] = new DataValue {
-                        StatusCode = StatusCodes.BadNoCommunication,
-                        ServerTimestamp = _timeService.UtcNow(),
-                    };
-                    errors[index] = StatusCodes.BadNoCommunication;
-                }
-            }
-
-            base.Read(context, maxAge, nodesToRead, values, errors);
+            return description;
         }
-    }
 
-    public override void Write(OperationContext context, IList<WriteValue> nodesToWrite, IList<ServiceResult> errors)
-    {
-        lock (Lock)
+        object handle = Server.NodeManager.GetManagerHandle((NodeId)description.NodeId, out INodeManager owner);
+        if (handle is null)
         {
-            for (int index = 0; index < nodesToWrite.Count; index++)
-            {
-                WriteValue request = nodesToWrite[index];
-                if (!request.Processed && FindSubsystem(request.NodeId) is { Available: false })
-                {
-                    request.Processed = true;
-                    errors[index] = StatusCodes.BadNoCommunication;
-                }
-            }
-
-            base.Write(context, nodesToWrite, errors);
+            return null;
         }
+
+        NodeMetadata metadata = owner.GetNodeMetadata(context.OperationContext, handle, continuationPoint.ResultMask);
+        if (metadata is null || (continuationPoint.NodeClassMask != 0 &&
+            (continuationPoint.NodeClassMask & (uint)metadata.NodeClass) == 0))
+        {
+            return null;
+        }
+
+        description.NodeId = metadata.NodeId;
+        description.SetTargetAttributes(continuationPoint.ResultMask, metadata.NodeClass,
+            metadata.BrowseName, metadata.DisplayName, metadata.TypeDefinition);
+        description.Unfiltered = false;
+        return description;
     }
 
     private bool BrowsesSourceObjects(ContinuationPoint point)
@@ -246,7 +229,9 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
         bool includeSubtypes, BrowseDirection direction, QualifiedName browseName,
         IEnumerable<IReference> additionalReferences, bool internalOnly)
     {
-        if (!internalOnly && FindSubsystem(node.NodeId) is { Available: false })
+        bool translating = context is ServerSystemContext systemContext &&
+            systemContext.OperationContext?.RequestType == RequestType.TranslateBrowsePathsToNodeIds;
+        if (!internalOnly && !translating && FindSubsystem(node.NodeId) is { Available: false })
         {
             throw new ServiceResultException(StatusCodes.BadCommunicationError);
         }
@@ -302,16 +287,18 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
             return;
         }
 
-        subsystem.Available = available;
-        subsystem.Revision++;
-        _revision++;
+        subsystem.UnavailableValues = available ? null : subsystem.Variables.ToDictionary(
+            variable => variable.NodeId, variable => new DataValue {
+                Value = CoreUtils.Clone(variable.Value),
+                StatusCode = StatusCodes.UncertainNoCommunicationLastUsableValue,
+                SourceTimestamp = variable.Timestamp,
+            });
         subsystem.Status.Value = new StatusCode(available ? StatusCodes.Good : StatusCodes.BadNoCommunication);
         subsystem.Status.Timestamp = _timeService.UtcNow();
         subsystem.Status.ClearChangeMasks(SystemContext, false);
         foreach (BaseVariableState variable in subsystem.Variables)
         {
-            variable.StatusCode = available ? StatusCodes.Good : StatusCodes.BadNoCommunication;
-            variable.Timestamp = _timeService.UtcNow();
+            variable.UpdateChangeMasks(NodeStateChangeMasks.Value);
             variable.ClearChangeMasks(SystemContext, false);
         }
     }
@@ -347,21 +334,41 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
             Timestamp = _timeService.UtcNow(),
             OnCreateBrowser = CreateSourceBrowser,
         };
-        variable.OnSimpleReadValue = ReadSourceValue;
+        variable.OnReadValue = ReadSourceValue;
+        variable.OnSimpleWriteValue = WriteSourceValue;
         FindSubsystem(variable.NodeId)?.Variables.Add(variable);
         parent.AddChild(variable);
         return variable;
     }
 
-    private ServiceResult ReadSourceValue(ISystemContext context, NodeState node, ref object value)
+    private ServiceResult ReadSourceValue(
+        ISystemContext context, NodeState node, NumericRange indexRange, QualifiedName dataEncoding,
+        ref object value, ref StatusCode statusCode, ref DateTime sourceTimestamp)
     {
-        if (FindSubsystem(node.NodeId) is { Available: false })
+        IReadOnlyDictionary<NodeId, DataValue> snapshot = FindSubsystem(node.NodeId)?.UnavailableValues;
+        if (snapshot is not null)
         {
-            value = null;
-            return StatusCodes.BadNoCommunication;
+            DataValue cached = snapshot[node.NodeId];
+            value = cached.Value;
+            statusCode = cached.StatusCode;
+            sourceTimestamp = cached.SourceTimestamp;
         }
 
-        return ServiceResult.Good;
+        ServiceResult result = BaseVariableState.ApplyIndexRangeAndDataEncoding(
+            context, indexRange, dataEncoding, ref value);
+        if (ServiceResult.IsGood(result) &&
+            ((BaseVariableState)node).CopyPolicy is VariableCopyPolicy.CopyOnRead or VariableCopyPolicy.Always)
+        {
+            value = CoreUtils.Clone(value);
+        }
+
+        return result;
+    }
+
+    private ServiceResult WriteSourceValue(ISystemContext context, NodeState node, ref object value)
+    {
+        return FindSubsystem(node.NodeId) is { Available: false }
+            ? StatusCodes.BadNoCommunication : ServiceResult.Good;
     }
 
     private MethodState CreateMethod(NodeState parent, string name)
@@ -384,8 +391,8 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
         public NodeId DataId { get; init; }
         public BaseDataVariableState Status { get; init; }
         public List<BaseVariableState> Variables { get; } = [];
-        public volatile bool Available = true;
-        public int Revision { get; set; }
+        public volatile IReadOnlyDictionary<NodeId, DataValue> UnavailableValues;
+        public bool Available => UnavailableValues is null;
     }
 
     private sealed class AvailableSourcesBrowser(

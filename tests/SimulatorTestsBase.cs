@@ -32,6 +32,16 @@ public abstract class SimulatorTestsBase
 
     protected IReadOnlyCollection<IPluginNodes> PluginNodes => _simulator.PluginNodes;
 
+    /// <summary>The in-process OPC PLC server.</summary>
+    protected PlcServer PlcServer => _simulator.PlcServer;
+
+    /// <summary>Called before each read of the mocked time.</summary>
+    protected Action ClockRead
+    {
+        get => _simulator.ClockRead;
+        set => _simulator.ClockRead = value;
+    }
+
     protected SimulatorTestsBase(string[] args = default)
     {
         _simulator = new PlcSimulatorFixture(args);
