@@ -25,8 +25,11 @@ public class AggregationSimulationTests : SimulatorTestsBase
         BrowseResult result = await BrowseAsync(ObjectsFolder, 0).ConfigureAwait(false);
 
         result.StatusCode.Should().Be(StatusCodes.Good);
-        result.References.Should().Contain(reference => reference.BrowseName.Name == "AggregationSimulation",
-            "enabling aggregation should expose its separate object under Objects");
+        ReferenceDescription root = result.References.Should().ContainSingle(
+            reference => reference.BrowseName.Name == "Aggregation",
+            "enabling aggregation should expose its separate object under Objects").Subject;
+        root.DisplayName.Text.Should().Be("Aggregation");
+        root.NodeId.Should().Be(new ExpandedNodeId(LocalId("AggregationSimulation")));
     }
 
     [Test]
@@ -327,7 +330,7 @@ public class AggregationSimulationTests : SimulatorTestsBase
                     },
                 ], CancellationToken.None).ConfigureAwait(false);
             response.Results[0].References.Should().NotContain(reference =>
-                reference.BrowseName.Name == "AggregationSimulation");
+                reference.BrowseName.Name == "Aggregation");
         }
     }
 

@@ -261,9 +261,9 @@ The pump objects (`Pump1`, `Pump2`) are located under the DI `DeviceSet` folder,
 
 A timer fires once per second and updates the simulated variables under `SystemRequirements` with new random values, and each pump raises a custom `PumpEventType` event — carrying the current `PumpId`, `FlowRate` and `Pressure` — sourced from the pump's `Events` folder. OPC UA clients can subscribe to the pump's `Events` folder to receive these events.
 
-## Aggregation simulation (`--aggregation`)
+## Aggregation (`--aggregation`)
 
-The option `--aggregation` adds three in-memory subsystems under **Objects > AggregationSimulation**. It is disabled by default.
+The option `--aggregation` adds three in-memory subsystems under **Objects > Aggregation**. It is disabled by default.
 
 `Temperature` and `Pressure` vary once per second, and `Running` toggles. `StaticValue` changes only through client writes.
 

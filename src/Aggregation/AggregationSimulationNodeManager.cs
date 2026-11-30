@@ -43,7 +43,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
     {
         lock (Lock)
         {
-            FolderState root = CreateFolder(null, "AggregationSimulation", "AggregationSimulation");
+            FolderState root = CreateFolder(null, "AggregationSimulation", "Aggregation");
             root.AddReference(ReferenceTypeIds.Organizes, true, ObjectIds.ObjectsFolder);
             if (!externalReferences.TryGetValue(ObjectIds.ObjectsFolder, out IList<IReference> references))
             {
