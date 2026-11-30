@@ -31,6 +31,8 @@ public class PlcSimulation
     // Add reference test simulation node manager to address space.
     public bool AddReferenceTestSimulation { get; set; } = true;
 
+    public bool AddReferenceCases { get; set; }
+
     // wotcon
     // Add WoT-Con (Web of Things Connectivity) companion spec node manager to address space.
     public bool AddWotConSimulation { get; set; }

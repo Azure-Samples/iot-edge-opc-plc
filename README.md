@@ -217,6 +217,12 @@ The option `--dalm=<file>` enables deterministic testing of Alarms and Condition
 
 More information about this feature can be found [here](deterministic-alarms.md).
 
+## Reference configurations
+
+The option `--referencecases` adds `HasMissingTarget`, `HasOrganizesCycle`, and `HasDuplicateBrowseNames` under **Objects > ReferenceTest > References**. It is disabled by default.
+
+The nodes have fixed identifiers, metadata, and read-only values. `HasMissingTarget` contains a reference to a missing node; direct requests for that node return `BadNodeIdUnknown`. The other folders contain an `Organizes` cycle and two objects with the same BrowseName.
+
 ## Heartbeats
 
 The option `--hb` (or `--heartbeats`) adds client-managed heartbeat values to the OPC UA address space. The feature is disabled by default.
