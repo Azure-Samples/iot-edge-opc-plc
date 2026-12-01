@@ -146,14 +146,12 @@ public partial class WotConTests
     }
 
     [Test]
-    public async Task SupportedWoTBindings_AdvertisesSimulatorBinding()
+    public async Task SupportedWoTBindings_AdvertisesMockBindings()
     {
         // OPC 10100-1 §6.3.1: Property on WoTAssetConnectionManagementType. Materialized at
         // runtime under i=31 with a fresh NodeId; resolve by BrowseName under the management
-        // object rather than by the type-side i=40. The server advertises the OPC PLC
-        // simulator binding so CloseAndUpdate can validate TD bindings against it.
-        const string SimulatorBindingUri = "https://opcfoundation.org/OpcPlc/simulator";
-
+        // object rather than by the type-side i=40. The server advertises every mock binding
+        // it implements, in a stable order.
         var fileId = await ResolveChildByBrowseNameAsync(
             parent: WotConNodeId(WotAssetConnectionManagementObjectId),
             childBrowseName: "SupportedWoTBindings",
@@ -170,8 +168,12 @@ public partial class WotConTests
             "SupportedWoTBindings must be readable, got {0}", result.StatusCode);
         result.Value.Should().BeAssignableTo<string[]>(
             "SupportedWoTBindings is declared as WoTBindingType[] which the NodeSet backs with UriString[]");
-        ((string[])result.Value).Should().Contain(SimulatorBindingUri,
-            "the server advertises the OPC PLC simulator binding so TDs can target it");
+        ((string[])result.Value).Should().Equal(
+            "https://opcfoundation.org/OpcPlc/simulator",
+            "https://opcfoundation.org/OpcPlc/unreachable-simulator",
+            "https://www.w3.org/2019/wot/modbus",
+            "https://www.w3.org/2019/wot/http",
+            "http://opcfoundation.org/UA/WoT-Binding/");
     }
 
     [Test]
