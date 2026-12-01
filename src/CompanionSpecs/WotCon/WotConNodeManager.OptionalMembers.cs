@@ -53,6 +53,12 @@ public partial class WotConNodeManager
     // Surfaced verbatim via Configuration/License per OPC 10100-1 §6.3.7.
     internal const string ServerLicenseSpdx = "MIT";
 
+    // ConnectionTest (§6.3.6) Status output values.
+    internal const string ConnectionTestSimulated = "Simulated";
+    internal const string ConnectionTestUnreachable = "Unreachable";
+    internal const string ConnectionTestUnsupportedProtocol = "UnsupportedProtocol";
+    internal const string ConnectionTestInvalidEndpoint = "InvalidEndpoint";
+
     /// <summary>
     /// Maps the type-side method NodeIds of the optional management members (i=41 / i=49 /
     /// i=75) to the runtime-allocated instance method NodeIds we materialize on i=31. The
@@ -399,13 +405,18 @@ public partial class WotConNodeManager
     }
 
     /// <summary>
-    /// OPC 10100-1 §6.3.6: probe whether an <c>AssetEndpoint</c> is reachable. The
-    /// simulator never opens a southbound connection, so reachability collapses to
-    /// "is this endpoint registered with any asset?". Returns
-    /// <c>(Success=true, Status="Simulated")</c> on a hit and
-    /// <c>(Success=false, Status="UnknownEndpoint")</c> otherwise; the method itself
-    /// returns <c>Good</c> because the outcome travels on the output arguments — the
-    /// spec defines no failure StatusCodes for this method.
+    /// OPC 10100-1 §6.3.6: probe whether an <c>AssetEndpoint</c> is reachable. The simulator
+    /// never opens a southbound connection, so reachability is decided by the endpoint's URI
+    /// scheme alone, consistently with <c>CreateAssetForEndpoint</c>; whether an asset is
+    /// registered for the endpoint does not matter. The method itself returns <c>Good</c>
+    /// because the outcome travels on the output arguments; the spec defines no failure
+    /// StatusCodes for it.
+    /// <list type="bullet">
+    /// <item><description>Scheme of a reachable mock binding: <c>(true, "Simulated")</c>.</description></item>
+    /// <item><description>Scheme of the unreachable simulator binding: <c>(false, "Unreachable")</c>.</description></item>
+    /// <item><description>Scheme no binding serves: <c>(false, "UnsupportedProtocol")</c>.</description></item>
+    /// <item><description>Endpoint without a URI scheme: <c>(false, "InvalidEndpoint")</c>.</description></item>
+    /// </list>
     /// </summary>
     private ServiceResult OnConnectionTest(
         ISystemContext context,
@@ -425,19 +436,22 @@ public partial class WotConNodeManager
             return new ServiceResult(StatusCodes.BadInvalidArgument, "AssetEndpoint cannot be empty");
         }
 
-        var known = false;
-        foreach (var asset in _assets.Values)
-        {
-            if (string.Equals(asset.AssetEndpoint, endpoint, StringComparison.Ordinal))
-            {
-                known = true;
-                break;
-            }
-        }
+        var binding = WotConBindings.TryGetScheme(endpoint, out var scheme)
+            ? WotConBindings.FindByScheme(scheme)
+            : null;
+        string status = scheme == null
+            ? ConnectionTestInvalidEndpoint
+            : binding == null
+                ? ConnectionTestUnsupportedProtocol
+                : binding.Reachable
+                    ? ConnectionTestSimulated
+                    : ConnectionTestUnreachable;
+        bool success = string.Equals(status, ConnectionTestSimulated, StringComparison.Ordinal);
 
-        outputArguments[0] = known;
-        outputArguments[1] = known ? "Simulated" : "UnknownEndpoint";
-        _logger?.LogDebug("[WotCon] ConnectionTest endpoint='{Endpoint}' known={Known}", endpoint, known);
+        outputArguments[0] = success;
+        outputArguments[1] = status;
+        _logger?.LogDebug("[WotCon] ConnectionTest endpoint='{Endpoint}' success={Success} status={Status}",
+            endpoint, success, status);
         return ServiceResult.Good;
     }
 
