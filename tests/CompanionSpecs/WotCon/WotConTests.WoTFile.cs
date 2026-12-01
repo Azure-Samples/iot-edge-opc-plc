@@ -23,7 +23,7 @@ public partial class WotConTests
             "ReadTd_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().BeEmpty();
 
-        const string firstTd = "{\"title\":\"Readback \u00e9\",\"properties\":{\"temperature\":{\"type\":\"number\"}}}";
+        const string firstTd = "{\"title\":\"Readback \u00e9\",\"base\":\"opcplc-sim://readback.invalid/\",\"properties\":{\"temperature\":{\"type\":\"number\",\"forms\":[{\"href\":\"temperature\"}]}}}";
         await UploadAndFinalizeTdAsync(fileId, firstTd).ConfigureAwait(false);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(firstTd);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(firstTd, "each read starts at position zero");
@@ -45,7 +45,7 @@ public partial class WotConTests
     {
         var (_, fileId) = await CreateAssetAndResolveFileAsync(
             "SizeTd_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
-        const string td = """{"title":"Size","properties":{"temperature":{"type":"number"}}}""";
+        const string td = """{"title":"Size","base":"opcplc-sim://size.invalid/","properties":{"temperature":{"type":"number","forms":[{"href":"temperature"}]}}}""";
         ulong expectedSize = (ulong)Encoding.UTF8.GetByteCount(td);
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
         (await ReadFilePropertyAsync<ulong>(fileId, BrowseNames.Size).ConfigureAwait(false)).Should().Be(expectedSize);
@@ -75,7 +75,7 @@ public partial class WotConTests
     {
         var (_, fileId) = await CreateAssetAndResolveFileAsync(
             "ModifiedTd_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
-        const string td = """{"title":"Modified","properties":{"temperature":{"type":"number"}}}""";
+        const string td = """{"title":"Modified","base":"opcplc-sim://modified.invalid/","properties":{"temperature":{"type":"number","forms":[{"href":"temperature"}]}}}""";
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
         DateTime initial = await ReadFilePropertyAsync<DateTime>(fileId, BrowseNames.LastModifiedTime)
             .ConfigureAwait(false);
@@ -85,7 +85,7 @@ public partial class WotConTests
         (await ReadFilePropertyAsync<DateTime>(fileId, BrowseNames.LastModifiedTime).ConfigureAwait(false))
             .Should().Be(initial, "identical bytes are not a modification");
 
-        const string reformatted = """{ "title": "Modified", "properties": { "temperature": { "type": "number" } } }""";
+        const string reformatted = """{ "title": "Modified", "base": "opcplc-sim://modified.invalid/", "properties": { "temperature": { "type": "number", "forms": [ { "href": "temperature" } ] } } }""";
         await UploadAndFinalizeTdAsync(fileId, reformatted).ConfigureAwait(false);
         (await ReadFilePropertyAsync<DateTime>(fileId, BrowseNames.LastModifiedTime).ConfigureAwait(false))
             .Should().BeAfter(initial, "read-back bytes changed even though the TD is semantically equal");

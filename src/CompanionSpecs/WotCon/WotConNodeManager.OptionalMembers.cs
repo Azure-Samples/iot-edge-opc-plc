@@ -17,9 +17,9 @@ using System.Linq;
 /// carry modelling rule <c>Optional</c> (i=80), so clients calling them today hit
 /// <c>Bad_NodeIdUnknown</c> instead of a meaningful reply.
 /// <para>
-/// <c>SupportedWoTBindings</c> advertises the bindings catalog (see
+/// <c>SupportedWoTBindings</c> advertises the mock bindings registry (see
 /// <see cref="WotConBindings"/>) and <see cref="ValidateThingDescriptionBindings"/> is
-/// consulted at upload time to reject TDs that reference an unsupported binding.
+/// consulted at upload time to reject TDs whose form hrefs use a protocol outside it.
 /// <c>DiscoverAssets</c>, <c>CreateAssetForEndpoint</c>, and <c>ConnectionTest</c> are
 /// implemented (mock); <c>Configuration/License</c> surfaces the simulator's SPDX
 /// identifier.
@@ -397,43 +397,99 @@ public partial class WotConNodeManager
     }
 
     /// <summary>
-    /// Walks the TD's <c>@context</c> (OPC 10100-1 §6.3.1), treats any entry that
-    /// exact-matches an URI in <see cref="WotConBindings.KnownBindings"/> as a binding
-    /// declaration, and rejects those not in <see cref="WotConBindings.SupportedBindings"/>.
-    /// URIs unrecognised as bindings (W3C TD base context, semantic vocabularies, vendor
-    /// extensions we don't model) are ignored so unrelated TDs keep round-tripping.
-    /// Returns <c>Bad_NotSupported</c> with a diagnostic message naming the offending URI.
+    /// Validates the protocol bindings a TD uses (OPC 10100-1 §6.3.1 / §6.3.10.2). Per W3C
+    /// WoT TD 1.1 every property, action and event carries a non-empty <c>forms</c> array
+    /// and every form an <c>href</c>; the protocol is the URI scheme of each href resolved
+    /// against the TD <c>base</c>. A relative reference inherits the base scheme
+    /// (RFC 3986 §5.2), so resolution reduces to scheme inheritance. The <c>base</c> itself
+    /// is the asset endpoint and is checked the same way. <c>@context</c> only adds
+    /// vocabulary and is not consulted.
+    /// <list type="bullet">
+    /// <item><description>Missing or empty <c>forms</c>, a form without <c>href</c>, a
+    /// relative href without <c>base</c>, or a non-absolute <c>base</c>:
+    /// <c>Bad_DecodingError</c>.</description></item>
+    /// <item><description>A scheme no mock binding serves: <c>Bad_NotSupported</c>.</description></item>
+    /// <item><description>A scheme of an unreachable binding: <c>Bad_NotFound</c> ("asset was
+    /// not found on the network").</description></item>
+    /// </list>
+    /// A TD without properties, actions or events passes as long as its <c>base</c> is valid.
     /// </summary>
     internal ServiceResult ValidateThingDescriptionBindings(ThingDescriptionInfo td)
     {
-        if (td?.Contexts == null)
+        var uris = new List<(string Uri, string Scheme)>();
+        string baseScheme = null;
+        if (td.Base != null)
         {
-            return ServiceResult.Good;
+            if (!WotConBindings.TryGetScheme(td.Base, out baseScheme))
+            {
+                return RejectThingDescription(
+                    StatusCodes.BadDecodingError,
+                    $"Thing Description 'base' '{td.Base}' is not an absolute URI.");
+            }
+
+            uris.Add((td.Base, baseScheme));
         }
 
-        foreach (var ctx in td.Contexts)
+        foreach (var affordance in td.Forms)
         {
-            if (string.IsNullOrEmpty(ctx))
+            if (!affordance.HasForms)
             {
-                continue;
+                return RejectThingDescription(
+                    StatusCodes.BadDecodingError,
+                    $"'{affordance.Path}' must declare a non-empty 'forms' array.");
             }
 
-            if (!WotConBindings.KnownBindings.Contains(ctx))
+            for (int i = 0; i < affordance.Hrefs.Count; i++)
             {
-                continue;
-            }
+                var href = affordance.Hrefs[i];
+                if (href == null)
+                {
+                    return RejectThingDescription(
+                        StatusCodes.BadDecodingError,
+                        $"Form {i} of '{affordance.Path}' is missing a string 'href'.");
+                }
 
-            if (Array.IndexOf(WotConBindings.SupportedBindings, ctx) < 0)
+                if (WotConBindings.TryGetScheme(href, out var scheme))
+                {
+                    uris.Add((href, scheme));
+                }
+                else if (baseScheme == null)
+                {
+                    return RejectThingDescription(
+                        StatusCodes.BadDecodingError,
+                        $"Form {i} of '{affordance.Path}' has relative href '{href}' but the Thing Description has no 'base'.");
+                }
+            }
+        }
+
+        foreach (var (uri, scheme) in uris)
+        {
+            if (WotConBindings.FindByScheme(scheme) == null)
             {
-                _logger?.LogWarning(
-                    "[WotCon] TD references unsupported binding '{Binding}'. Supported: {Supported}",
-                    ctx, string.Join(", ", WotConBindings.SupportedBindings));
-                return new ServiceResult(
+                return RejectThingDescription(
                     StatusCodes.BadNotSupported,
-                    $"WoT binding '{ctx}' is not supported by this server. Supported bindings: {string.Join(", ", WotConBindings.SupportedBindings)}.");
+                    $"URI scheme '{scheme}' of '{uri}' is not served by any supported WoT binding. " +
+                    $"Supported schemes: {WotConBindings.SupportedSchemesDisplay}.");
+            }
+        }
+
+        foreach (var (uri, scheme) in uris)
+        {
+            if (!WotConBindings.FindByScheme(scheme).Reachable)
+            {
+                return RejectThingDescription(
+                    StatusCodes.BadNotFound,
+                    $"The asset at '{uri}' was not found on the network.");
             }
         }
 
         return ServiceResult.Good;
+    }
+
+    private ServiceResult RejectThingDescription(uint statusCode, string message)
+    {
+        _logger?.LogWarning("[WotCon] Thing Description rejected ({StatusCode}): {Message}",
+            new StatusCode(statusCode).SymbolicId, message);
+        return new ServiceResult(statusCode, message);
     }
 }
