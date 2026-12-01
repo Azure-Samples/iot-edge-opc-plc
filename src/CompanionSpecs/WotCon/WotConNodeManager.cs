@@ -1251,9 +1251,8 @@ public partial class WotConNodeManager : CustomNodeManager2
                 return new ServiceResult(StatusCodes.BadDecodingError, "Thing Description is missing a non-empty 'title'.");
             }
 
-            // OPC 10100-1 §6.3.1: reject TDs that reference a WoT binding outside the
-            // server's advertised SupportedWoTBindings catalog. Returns Bad_NotSupported
-            // with a diagnostic message naming the offending binding URI.
+            // OPC 10100-1 §6.3.1 / §6.3.10.2: every form href (resolved against base) and the
+            // base itself must use a protocol served by a SupportedWoTBindings entry.
             var bindingResult = ValidateThingDescriptionBindings(parsed);
             if (ServiceResult.IsBad(bindingResult))
             {
