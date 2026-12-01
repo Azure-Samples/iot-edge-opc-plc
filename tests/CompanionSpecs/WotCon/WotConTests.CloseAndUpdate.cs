@@ -223,7 +223,7 @@ public partial class WotConTests
         var (_, fileId) = await CreateAssetAndResolveFileAsync("UnknownBindingAsset_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
 
         byte[] payload = Encoding.UTF8.GetBytes(
-            "{\"@context\":[\"https://www.w3.org/2022/wot/td/v1.1\",\"https://www.w3.org/2019/wot/modbus\"],\"title\":\"UnknownBindingTd\"}");
+            "{\"@context\":[\"https://www.w3.org/2022/wot/td/v1.1\",\"https://www.w3.org/2019/wot/coap\"],\"title\":\"UnknownBindingTd\"}");
         uint handle = await OpenWriteAsync(fileId, payload).ConfigureAwait(false);
 
         var (closeStatus, _) = await CallAsync(
