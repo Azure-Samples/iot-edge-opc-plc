@@ -14,9 +14,10 @@ using System.Threading.Tasks;
 /// <summary>
 /// Tests for the optional members of <c>WoTAssetConnectionManagementType</c> materialized
 /// on the standard instance <c>WoTAssetConnectionManagement</c> (i=31):
-/// <c>SupportedWoTBindings</c> advertises the bindings catalog, <c>Configuration</c> is
-/// browseable with an empty <c>License</c>, and the three optional methods return
-/// <c>Bad_NotImplemented</c>. See OPC 10100-1 §6.3.1 / §6.3.4 / §6.3.5 / §6.3.6 / §6.3.7.
+/// <c>SupportedWoTBindings</c> advertises the mock bindings, <c>CreateAssetForEndpoint</c>
+/// materializes the selected binding's sample TD, <c>ConnectionTest</c> reports reachability
+/// by URI scheme, and <c>Configuration</c> exposes the server <c>License</c>.
+/// See OPC 10100-1 §6.3.1 / §6.3.5 / §6.3.6 / §6.3.7.
 /// </summary>
 public partial class WotConTests
 {
@@ -171,24 +172,27 @@ public partial class WotConTests
             "§6.3.5 inherits the §6.3.2 duplicate-name rule — a second create with the same AssetName must fail, got {0}", status2);
     }
 
-    [Test]
-    public async Task ConnectionTest_KnownEndpoint_ReturnsSimulated()
+    [TestCase("opcplc-sim://never-onboarded.invalid/", true, "Simulated",
+        TestName = "ConnectionTest_SimulatorScheme_ReturnsSimulated")]
+    [TestCase("modbus+tcp://host.docker.internal:1502/never-onboarded", true, "Simulated",
+        TestName = "ConnectionTest_ModbusSchemeWithoutAsset_ReturnsSimulated")]
+    [TestCase("http://never-onboarded.invalid/", true, "Simulated",
+        TestName = "ConnectionTest_HttpScheme_ReturnsSimulated")]
+    [TestCase("https://never-onboarded.invalid/", true, "Simulated",
+        TestName = "ConnectionTest_HttpsScheme_ReturnsSimulated")]
+    [TestCase("opc.tcp://never-onboarded.invalid:4840", true, "Simulated",
+        TestName = "ConnectionTest_OpcUaScheme_ReturnsSimulated")]
+    [TestCase("opcplc-unreachable://plc.invalid/", false, "Unreachable",
+        TestName = "ConnectionTest_UnreachableSimulator_ReturnsUnreachable")]
+    [TestCase("coap://never-onboarded.invalid/", false, "UnsupportedProtocol",
+        TestName = "ConnectionTest_UnsupportedScheme_ReturnsUnsupportedProtocol")]
+    [TestCase("10.0.0.1:502", false, "InvalidEndpoint",
+        TestName = "ConnectionTest_EndpointWithoutScheme_ReturnsInvalidEndpoint")]
+    public async Task ConnectionTest_ReportsReachabilityByScheme(string endpoint, bool expectedSuccess, string expectedStatus)
     {
-        var suffix = Guid.NewGuid().ToString("N")[..8];
-        var endpoint = $"modbus+tcp://known-{suffix}.invalid:502/1";
-
-        // Onboard an asset against this endpoint via CreateAssetForEndpoint so the
-        // simulator considers it "known".
-        var (createStatus, _) = await CallAsync(
-            objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
-            methodId: WotConNodeId(CreateAssetForEndpointTypeMethodId),
-            arguments: new VariantCollection
-            {
-                new Variant("ConnTestKnown_" + suffix),
-                new Variant(endpoint),
-            }).ConfigureAwait(false);
-        StatusCode.IsGood(createStatus).Should().BeTrue("setup CreateAssetForEndpoint must succeed, got {0}", createStatus);
-
+        // OPC 10100-1 §6.3.6: Success reports whether a connection to the asset could be
+        // established. The simulator decides that from the endpoint's URI scheme alone, so
+        // ConnectionTest agrees with CreateAssetForEndpoint and no asset needs to exist.
         var (status, outputs) = await CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(ConnectionTestTypeMethodId),
@@ -197,27 +201,32 @@ public partial class WotConTests
         StatusCode.IsGood(status).Should().BeTrue(
             "ConnectionTest method itself must return Good; the verdict travels on the outputs (§6.3.6), got {0}", status);
         outputs.Should().HaveCount(2, "§6.3.6 declares two output arguments (Success, Status)");
-        outputs[0].Value.Should().Be(true, "Success must be true for a known endpoint");
-        outputs[1].Value.Should().Be("Simulated",
-            "the simulator never opens a real southbound connection — a hit on the endpoint table reports 'Simulated'");
+        outputs[0].Value.Should().Be(expectedSuccess);
+        outputs[1].Value.Should().Be(expectedStatus);
     }
 
     [Test]
-    public async Task ConnectionTest_UnknownEndpoint_ReturnsUnknownEndpoint()
+    public async Task ConnectionTest_AgreesWithCreateAssetForEndpoint()
     {
+        // ConnectionTest before onboarding predicts the CreateAssetForEndpoint outcome.
         var suffix = Guid.NewGuid().ToString("N")[..8];
-        var endpoint = $"opc.tcp://never-onboarded-{suffix}.invalid:4840";
+        var endpoint = $"modbus+tcp://agree-{suffix}.invalid:502/1";
 
-        var (status, outputs) = await CallAsync(
+        var (_, before) = await CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(ConnectionTestTypeMethodId),
             arguments: new VariantCollection { new Variant(endpoint) }).ConfigureAwait(false);
+        before[0].Value.Should().Be(true);
 
-        StatusCode.IsGood(status).Should().BeTrue(
-            "ConnectionTest method itself must return Good even for unknown endpoints (§6.3.6), got {0}", status);
-        outputs[0].Value.Should().Be(false, "Success must be false for an unknown endpoint");
-        outputs[1].Value.Should().Be("UnknownEndpoint",
-            "Status reports the failure category in a clientreadable form");
+        var (createStatus, _) = await CallCreateAssetForEndpointAsync("ConnTestAgree_" + suffix, endpoint).ConfigureAwait(false);
+        StatusCode.IsGood(createStatus).Should().BeTrue("CreateAssetForEndpoint must succeed, got {0}", createStatus);
+
+        var (_, after) = await CallAsync(
+            objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
+            methodId: WotConNodeId(ConnectionTestTypeMethodId),
+            arguments: new VariantCollection { new Variant(endpoint) }).ConfigureAwait(false);
+        after[0].Value.Should().Be(true);
+        after[1].Value.Should().Be("Simulated");
     }
 
     [Test]
