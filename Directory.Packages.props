@@ -8,39 +8,39 @@
     <PackageVersion Include="OpenTelemetry" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Api" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Api.ProviderBuilderExtensions" Version="1.21.0" />
-    <PackageVersion Include="OpenTelemetry.Exporter.Console" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.20.1" />
-    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.20.1" />
+    <PackageVersion Include="OpenTelemetry.Exporter.Console" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.21.0" />
     <PackageVersion Include="Serilog.Extensions.Logging.File" Version="3.0.0" />
   </ItemGroup>
   <!-- Build / source control tooling -->
   <ItemGroup>
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.100" />
     <PackageVersion Include="Nerdbank.GitVersioning" Version="3.10.94" />
-    <PackageVersion Include="Microsoft.CodeAnalysis.FxCopAnalyzers" Version="2.9.3" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.FxCopAnalyzers" Version="2.9.12" />
   </ItemGroup>
   <!-- OPC UA SDK (OPC Foundation) -->
   <ItemGroup>
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Configuration" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Configuration.Debug" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Server" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Server.Debug" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Core" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Core.Debug" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Types" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Types.Debug" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Client.ComplexTypes" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Client.ComplexTypes.Debug" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Gds.Client.Common" Version="1.5.378.182" />
-    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Gds.Client.Common.Debug" Version="1.5.378.182" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Configuration" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Configuration.Debug" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Server" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Server.Debug" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Core" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Core.Debug" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Types" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Types.Debug" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Client.ComplexTypes" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Client.ComplexTypes.Debug" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Gds.Client.Common" Version="1.5.378.196" />
+    <PackageVersion Include="OPCFoundation.NetStandard.Opc.Ua.Gds.Client.Common.Debug" Version="1.5.378.196" />
   </ItemGroup>
   <!-- Test dependencies -->
   <ItemGroup>
     <PackageVersion Include="Bogus" Version="35.6.5" />
-    <PackageVersion Include="FluentAssertions" Version="[7.2.0]" />
+    <PackageVersion Include="FluentAssertions" Version="[7.2.2]" />
     <PackageVersion Include="Moq" Version="4.21.0" />
     <PackageVersion Include="NUnit" Version="5.0.0" />
     <PackageVersion Include="NUnit3TestAdapter" Version="6.3.1" />
