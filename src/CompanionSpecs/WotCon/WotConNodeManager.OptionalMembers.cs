@@ -9,6 +9,7 @@ using Opc.Ua.Server;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 
 /// <summary>
 /// Materializes the optional members of <c>WoTAssetConnectionManagementType</c> (i=1) on
@@ -306,13 +307,19 @@ public partial class WotConNodeManager
     }
 
     /// <summary>
-    /// OPC 10100-1 §6.3.5: create an asset and stamp the supplied <c>AssetEndpoint</c>
-    /// onto it in a single call. Equivalent to <c>CreateAsset(AssetName)</c> followed by
-    /// an upload of a TD whose top-level <c>base</c> equals <paramref name="AssetEndpoint"
-    /// /> — but skips the FileType round-trip for the endpoint-first onboarding flow.
-    /// The per-asset <c>WoTAssetFileType</c> instance is still wired, so a later TD
-    /// upload can populate Properties / Actions; if that TD carries a different
-    /// <c>base</c>, it wins (TD is the authoritative source of the model).
+    /// OPC 10100-1 §6.3.5: create an asset for an endpoint in a single call. The endpoint's
+    /// URI scheme selects the mock binding (see <see cref="WotConBindings"/>), and the
+    /// binding's sample Thing Description is materialized with <c>base</c> = endpoint and
+    /// <c>title</c> = AssetName. The asset therefore immediately exposes simulated
+    /// variables, lists its endpoint via <c>DiscoverAssets</c>, and its TD can be read back
+    /// through <c>WoTFile.Open(Read)</c> (§6.3.1.1 onboarding flow). A later TD upload
+    /// replaces the sample.
+    /// <list type="bullet">
+    /// <item><description>Endpoint without a URI scheme: <c>Bad_InvalidArgument</c>.</description></item>
+    /// <item><description>Scheme no binding serves: <c>Bad_NotSupported</c>.</description></item>
+    /// <item><description>Unreachable binding: <c>Bad_NotFound</c>.</description></item>
+    /// <item><description>Duplicate AssetName: <c>Bad_BrowseNameDuplicated</c> (§6.3.2).</description></item>
+    /// </list>
     /// </summary>
     private ServiceResult OnCreateAssetForEndpoint(
         ISystemContext context,
@@ -335,21 +342,59 @@ public partial class WotConNodeManager
             return new ServiceResult(StatusCodes.BadBrowseNameInvalid, "AssetName cannot be empty");
         }
 
-        if (string.IsNullOrWhiteSpace(endpoint))
+        if (string.IsNullOrWhiteSpace(endpoint) || !WotConBindings.TryGetScheme(endpoint, out var scheme))
         {
             // §6.3.5 doesn't define a status for this. Bad_InvalidArgument is the closest
-            // match — the method's whole point is the endpoint, so an empty one is a
-            // malformed request, not a missing optional argument.
-            return new ServiceResult(StatusCodes.BadInvalidArgument, "AssetEndpoint cannot be empty");
+            // match — the method's whole point is the endpoint, so an empty or scheme-less
+            // one is a malformed request, not a missing optional argument.
+            return new ServiceResult(StatusCodes.BadInvalidArgument,
+                $"AssetEndpoint '{endpoint}' must be an absolute URI.");
         }
 
-        var (result, assetId) = CreateAssetInternal(context, assetName, endpoint);
+        var binding = WotConBindings.FindByScheme(scheme);
+        if (binding == null)
+        {
+            return new ServiceResult(StatusCodes.BadNotSupported,
+                $"URI scheme '{scheme}' of '{endpoint}' is not served by any supported WoT binding. " +
+                $"Supported schemes: {WotConBindings.SupportedSchemesDisplay}.");
+        }
+
+        if (!binding.Reachable)
+        {
+            return new ServiceResult(StatusCodes.BadNotFound, $"The asset at '{endpoint}' was not found on the network.");
+        }
+
+        string json = binding.RenderSampleThingDescription(assetName, endpoint);
+        var parsed = ThingDescriptionParser.Parse(json, _logger);
+        var validation = ValidateThingDescriptionBindings(parsed);
+        if (ServiceResult.IsBad(validation))
+        {
+            return validation;
+        }
+
+        var (result, asset) = CreateAssetInternal(context, assetName);
         if (ServiceResult.IsBad(result))
         {
             return result;
         }
 
-        outputArguments[0] = assetId;
+        var fileNode = FindPredefinedNode<FileState>(asset.FileNodeId);
+        var (applyResult, _) = fileNode == null
+            ? (new ServiceResult(StatusCodes.BadInternalError, "Asset WoTFile node not found."), false)
+            : ApplyThingDescription(asset, fileNode, json, parsed, Encoding.UTF8.GetByteCount(json));
+        if (ServiceResult.IsBad(applyResult))
+        {
+            _logger?.LogWarning(
+                "[WotCon] CreateAssetForEndpoint '{AssetName}': sample TD for binding '{Binding}' failed ({Status}); rolling back",
+                assetName, binding.Name, applyResult.StatusCode);
+            DeleteAssetInternal(context, asset.AssetId);
+            return applyResult;
+        }
+
+        _logger?.LogInformation(
+            "[WotCon] CreateAssetForEndpoint '{AssetName}' endpoint={Endpoint}: materialized '{Binding}' sample TD",
+            assetName, endpoint, binding.Name);
+        outputArguments[0] = asset.AssetId;
         return ServiceResult.Good;
     }
 

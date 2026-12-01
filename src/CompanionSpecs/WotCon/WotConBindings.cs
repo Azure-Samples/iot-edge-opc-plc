@@ -10,18 +10,31 @@ using System.Text.RegularExpressions;
 
 /// <summary>
 /// One mock WoT protocol binding: the binding URI advertised on
-/// <c>SupportedWoTBindings</c>, the URI schemes that select it, and whether the
-/// simulated device behind it is reachable.
+/// <c>SupportedWoTBindings</c>, the URI schemes that select it, whether the simulated
+/// device behind it is reachable, and the sample Thing Description
+/// <c>CreateAssetForEndpoint</c> materializes for it.
 /// </summary>
 /// <param name="Name">Short human-readable binding name used in diagnostics.</param>
 /// <param name="BindingUri">Binding URI advertised on <c>SupportedWoTBindings</c>.</param>
 /// <param name="UriSchemes">Lower-case URI schemes (without the colon) that select this binding.</param>
 /// <param name="Reachable">False for bindings whose simulated device never answers.</param>
+/// <param name="SampleThingDescription">
+/// Sample TD template (see <see cref="WotConSampleThingDescriptions"/>); null when the binding is unreachable.
+/// </param>
 internal sealed record WotConBinding(
     string Name,
     string BindingUri,
     IReadOnlyList<string> UriSchemes,
-    bool Reachable);
+    bool Reachable,
+    string SampleThingDescription)
+{
+    /// <summary>
+    /// Renders the sample TD with <paramref name="title"/> as its <c>title</c> and
+    /// <paramref name="endpoint"/> as its <c>base</c>.
+    /// </summary>
+    public string RenderSampleThingDescription(string title, string endpoint) =>
+        WotConSampleThingDescriptions.Render(SampleThingDescription, title, endpoint);
+}
 
 /// <summary>
 /// Fixed registry of the mock WoT protocol bindings this server implements. Every binding
@@ -58,11 +71,11 @@ internal static partial class WotConBindings
     /// <summary>All mock bindings, in the order they are advertised.</summary>
     public static readonly IReadOnlyList<WotConBinding> All =
     [
-        new("simulator", SimulatorBinding, ["opcplc-sim"], Reachable: true),
-        new("unreachableSimulator", UnreachableSimulatorBinding, ["opcplc-unreachable"], Reachable: false),
-        new("modbus", ModbusBinding, ["modbus+tcp"], Reachable: true),
-        new("http", HttpBinding, ["http", "https"], Reachable: true),
-        new("opcua", OpcUaBinding, ["opc.tcp"], Reachable: true),
+        new("simulator", SimulatorBinding, ["opcplc-sim"], Reachable: true, WotConSampleThingDescriptions.Simulator),
+        new("unreachableSimulator", UnreachableSimulatorBinding, ["opcplc-unreachable"], Reachable: false, null),
+        new("modbus", ModbusBinding, ["modbus+tcp"], Reachable: true, WotConSampleThingDescriptions.Modbus),
+        new("http", HttpBinding, ["http", "https"], Reachable: true, WotConSampleThingDescriptions.Http),
+        new("opcua", OpcUaBinding, ["opc.tcp"], Reachable: true, WotConSampleThingDescriptions.OpcUa),
     ];
 
     /// <summary>
