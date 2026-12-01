@@ -79,33 +79,6 @@ internal static partial class WotConBindings
             .ToDictionary(x => x.Scheme, x => x.Binding, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Binding URIs the <c>@context</c> validator recognises as binding declarations.
-    /// </summary>
-    public static readonly HashSet<string> KnownBindings = new(StringComparer.Ordinal)
-    {
-        // W3C standardised binding templates (https://www.w3.org/TR/wot-binding-templates/).
-        "https://www.w3.org/2019/wot/http",
-        "https://www.w3.org/2011/http",
-        "https://www.w3.org/2019/wot/coap",
-        "https://www.w3.org/2019/wot/mqtt",
-        "https://www.w3.org/2019/wot/modbus",
-        "https://www.w3.org/2019/wot/opcua",
-        "https://www.w3.org/2019/wot/opcda",
-        "https://www.w3.org/2019/wot/s7",
-        "https://www.w3.org/2019/wot/ads",
-        "https://www.w3.org/2019/wot/ocpp",
-        "https://www.w3.org/2019/wot/eip",
-        "https://www.w3.org/2019/wot/mcp",
-        "https://www.w3.org/2019/wot/matter",
-        "https://www.w3.org/2019/wot/iec61850",
-        "https://www.w3.org/2019/wot/lorawan",
-        "http://www.w3.org/2022/bacnet",
-        SimulatorBinding,
-        UnreachableSimulatorBinding,
-        OpcUaBinding,
-    };
-
-    /// <summary>
     /// Extracts the URI scheme of an absolute URI per RFC 3986 §3.1
     /// (<c>ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"</c>). Returns false for relative
     /// references such as <c>0?quantity=1</c> or <c>properties/temperature</c>, which inherit
