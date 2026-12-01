@@ -479,29 +479,23 @@ public partial class WotConNodeManager : CustomNodeManager2
             return new ServiceResult(StatusCodes.BadBrowseNameInvalid, "AssetName cannot be empty");
         }
 
-        var (result, assetId) = CreateAssetInternal(context, assetName, endpoint: null);
+        var (result, asset) = CreateAssetInternal(context, assetName);
         if (ServiceResult.IsBad(result))
         {
             return result;
         }
 
-        outputArguments[0] = assetId;
+        outputArguments[0] = asset.AssetId;
         return ServiceResult.Good;
     }
 
     /// <summary>
-    /// Shared create-asset path used by both <see cref="OnCreateAsset"/> (\u00a76.3.2) and
-    /// <c>OnCreateAssetForEndpoint</c> (\u00a76.3.5). Enforces the \u00a76.3.2 duplicate-name rule
-    /// (<c>Bad_BrowseNameDuplicated</c>), creates the asset object + per-asset
-    /// <c>WoTAssetFileType</c> instance, and \u2014 when <paramref name="endpoint"/> is
-    /// non-empty \u2014 stamps it onto <see cref="WotAsset.AssetEndpoint"/> and materializes
-    /// the \u00a76.3.8 <c>AssetEndpoint</c> Property the same way a TD upload with a
-    /// top-level <c>base</c> would.
+    /// Shared create-asset path used by both <see cref="OnCreateAsset"/> (§6.3.2) and
+    /// <c>OnCreateAssetForEndpoint</c> (§6.3.5). Enforces the §6.3.2 duplicate-name rule
+    /// (<c>Bad_BrowseNameDuplicated</c>) and creates the asset object + per-asset
+    /// <c>WoTAssetFileType</c> instance. The asset starts without a TD.
     /// </summary>
-    private (ServiceResult Result, NodeId AssetId) CreateAssetInternal(
-        ISystemContext context,
-        string assetName,
-        string endpoint)
+    private (ServiceResult Result, WotAsset Asset) CreateAssetInternal(ISystemContext context, string assetName)
     {
         try
         {
@@ -535,18 +529,11 @@ public partial class WotConNodeManager : CustomNodeManager2
                 _filesByNodeId[asset.FileNodeId] = asset;
             }
 
-            if (!string.IsNullOrWhiteSpace(endpoint))
-            {
-                asset.AssetEndpoint = endpoint;
-                MaterializeAssetEndpoint(context, asset);
-            }
-
             _logger?.LogInformation(
-                "[WotCon] Created WoT asset '{AssetName}' with AssetId {AssetId} and WoTFile {FileId}{EndpointSuffix}",
-                assetName, asset.AssetId, asset.FileNodeId,
-                string.IsNullOrWhiteSpace(endpoint) ? string.Empty : $" (endpoint={endpoint})");
+                "[WotCon] Created WoT asset '{AssetName}' with AssetId {AssetId} and WoTFile {FileId}",
+                assetName, asset.AssetId, asset.FileNodeId);
             ReportAssetModelChange(context, asset.AssetId, ModelChangeStructureVerbMask.NodeAdded);
-            return (ServiceResult.Good, asset.AssetId);
+            return (ServiceResult.Good, asset);
         }
         catch (Exception ex)
         {
@@ -573,14 +560,23 @@ public partial class WotConNodeManager : CustomNodeManager2
             return new ServiceResult(StatusCodes.BadArgumentsMissing);
         }
 
+        var assetId = inputArguments[0] as NodeId;
+        if (NodeId.IsNull(assetId))
+        {
+            return new ServiceResult(StatusCodes.BadInvalidArgument, "AssetId cannot be null");
+        }
+
+        return DeleteAssetInternal(context, assetId);
+    }
+
+    /// <summary>
+    /// Shared delete path used by <see cref="OnDeleteAsset"/> (§6.3.3) and by
+    /// <c>OnCreateAssetForEndpoint</c> to roll back an asset whose sample TD could not be applied.
+    /// </summary>
+    private ServiceResult DeleteAssetInternal(ISystemContext context, NodeId assetId)
+    {
         try
         {
-            var assetId = inputArguments[0] as NodeId;
-            if (NodeId.IsNull(assetId))
-            {
-                return new ServiceResult(StatusCodes.BadInvalidArgument, "AssetId cannot be null");
-            }
-
             // Locate the asset by its root NodeId. Small N — linear scan is fine.
             string assetName = null;
             WotAsset asset = null;
@@ -654,7 +650,7 @@ public partial class WotConNodeManager : CustomNodeManager2
         }
         catch (Exception ex)
         {
-            _logger?.LogError(ex, "[WotCon] Exception in OnDeleteAsset");
+            _logger?.LogError(ex, "[WotCon] Exception in DeleteAssetInternal");
             return new ServiceResult(StatusCodes.BadInternalError, ex.Message);
         }
     }
@@ -1259,75 +1255,18 @@ public partial class WotConNodeManager : CustomNodeManager2
                 return bindingResult;
             }
 
-            // Per OPC 10100-1 §6.3.2 + §6.3.8 + §6.3.9: a successful TD upload materializes
-            // the asset's information model. Today: WoT Properties → OPC UA Variables and WoT
-            // Actions → OPC UA Methods under the asset.
-            //
-            // LifecycleLock + IsDeleted gate closes the upload-vs-delete race: a concurrent
-            // DeleteAsset that beat us to the lock has already torn the asset down, and a
-            // second concurrent CloseAndUpdate is serialized so the last writer's
-            // materialization fully replaces the prior generation instead of interleaving.
-            lock (asset.LifecycleLock)
+            var (applyResult, unchanged) = ApplyThingDescription(asset, fileNode, json, parsed, payload.Length);
+            if (ServiceResult.IsBad(applyResult))
             {
-                if (asset.IsDeleted)
-                {
-                    _logger?.LogInformation("[WotCon] {Asset}.CloseAndUpdate aborted: asset was deleted concurrently", asset.Name);
-                    return new ServiceResult(StatusCodes.BadObjectDeleted, "Asset was deleted before the upload could be materialized.");
-                }
+                return applyResult;
+            }
 
-                bool unchanged = false;
-                if (asset.ThingDescription != null)
-                {
-                    using var previousDocument = JsonDocument.Parse(asset.ThingDescription);
-                    using var uploadedDocument = JsonDocument.Parse(json);
-                    unchanged = JsonElement.DeepEquals(previousDocument.RootElement, uploadedDocument.RootElement);
-                }
-
-                try
-                {
-                    if (!unchanged)
-                    {
-                        asset.AssetEndpoint = string.IsNullOrWhiteSpace(parsed.Base) ? null : parsed.Base;
-                        MaterializeAssetEndpoint(SystemContext, asset);
-                        MaterializeAssetProperties(SystemContext, asset, parsed);
-
-                        // Test-only: lets tests throw here, after properties are rebuilt but before actions.
-                        MaterializationFaultInjector?.Invoke(asset.Name);
-
-                        MaterializeAssetActions(SystemContext, asset, parsed);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // The previous generation may already be partly replaced, so neither TD describes the
-                    // address space. Fail closed: leave the asset empty so the next upload always rebuilds.
-                    _logger?.LogError(ex,
-                        "[WotCon] {Asset}.CloseAndUpdate materialization failed; clearing asset content", asset.Name);
-                    ClearAssetContent(asset, fileNode);
-                    return new ServiceResult(StatusCodes.BadInternalError, "Failed to materialize Thing Description.");
-                }
-
-                // Publish only successfully applied TDs; Open(Read) snapshots this state under FileLock.
-                // Node reuse uses semantic equality, but file metadata tracks the raw bytes clients read back.
-                bool contentChanged = !string.Equals(asset.ThingDescription, json, StringComparison.Ordinal);
-                lock (asset.FileLock)
-                {
-                    asset.ThingDescription = json;
-                    asset.ParsedThingDescription = parsed;
-                    fileNode.Size.Value = (ulong)payload.Length;
-                    if (contentChanged && fileNode.LastModifiedTime != null)
-                    {
-                        fileNode.LastModifiedTime.Value = DateTime.UtcNow;
-                    }
-                }
-
-                if (unchanged)
-                {
-                    _logger?.LogInformation(
-                        "[WotCon] {Asset}.CloseAndUpdate handle={Handle}: unchanged TD; preserving materialized nodes",
-                        asset.Name, handle);
-                    return ServiceResult.Good;
-                }
+            if (unchanged)
+            {
+                _logger?.LogInformation(
+                    "[WotCon] {Asset}.CloseAndUpdate handle={Handle}: unchanged TD; preserving materialized nodes",
+                    asset.Name, handle);
+                return ServiceResult.Good;
             }
 
             _logger?.LogInformation(
@@ -1344,6 +1283,83 @@ public partial class WotConNodeManager : CustomNodeManager2
         {
             _logger?.LogError(ex, "[WotCon] {Asset}.OnPerAssetFileCloseAndUpdate failed", asset.Name);
             return new ServiceResult(StatusCodes.BadInternalError, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Materializes a parsed and validated TD onto <paramref name="asset"/> and publishes it as
+    /// the asset's WoTFile content. Shared by CloseAndUpdate (OPC 10100-1 §6.3.10.2) and
+    /// CreateAssetForEndpoint (§6.3.5). Per §6.3.2 + §6.3.8 + §6.3.9 a successful TD
+    /// materializes the asset's information model: WoT Properties become OPC UA Variables and
+    /// WoT Actions OPC UA Methods under the asset. Returns <c>Unchanged = true</c> when the TD
+    /// is semantically equal to the stored one; materialized nodes are then preserved.
+    /// </summary>
+    private (ServiceResult Result, bool Unchanged) ApplyThingDescription(
+        WotAsset asset,
+        FileState fileNode,
+        string json,
+        ThingDescriptionInfo parsed,
+        int payloadLength)
+    {
+        // LifecycleLock + IsDeleted gate closes the upload-vs-delete race: a concurrent
+        // DeleteAsset that beat us to the lock has already torn the asset down, and a
+        // second concurrent upload is serialized so the last writer's materialization
+        // fully replaces the prior generation instead of interleaving.
+        lock (asset.LifecycleLock)
+        {
+            if (asset.IsDeleted)
+            {
+                _logger?.LogInformation("[WotCon] {Asset}: TD apply aborted; asset was deleted concurrently", asset.Name);
+                return (new ServiceResult(StatusCodes.BadObjectDeleted, "Asset was deleted before the upload could be materialized."), false);
+            }
+
+            bool unchanged = false;
+            if (asset.ThingDescription != null)
+            {
+                using var previousDocument = JsonDocument.Parse(asset.ThingDescription);
+                using var uploadedDocument = JsonDocument.Parse(json);
+                unchanged = JsonElement.DeepEquals(previousDocument.RootElement, uploadedDocument.RootElement);
+            }
+
+            try
+            {
+                if (!unchanged)
+                {
+                    asset.AssetEndpoint = string.IsNullOrWhiteSpace(parsed.Base) ? null : parsed.Base;
+                    MaterializeAssetEndpoint(SystemContext, asset);
+                    MaterializeAssetProperties(SystemContext, asset, parsed);
+
+                    // Test-only: lets tests throw here, after properties are rebuilt but before actions.
+                    MaterializationFaultInjector?.Invoke(asset.Name);
+
+                    MaterializeAssetActions(SystemContext, asset, parsed);
+                }
+            }
+            catch (Exception ex)
+            {
+                // The previous generation may already be partly replaced, so neither TD describes the
+                // address space. Fail closed: leave the asset empty so the next upload always rebuilds.
+                _logger?.LogError(ex,
+                    "[WotCon] {Asset}: TD materialization failed; clearing asset content", asset.Name);
+                ClearAssetContent(asset, fileNode);
+                return (new ServiceResult(StatusCodes.BadInternalError, "Failed to materialize Thing Description."), false);
+            }
+
+            // Publish only successfully applied TDs; Open(Read) snapshots this state under FileLock.
+            // Node reuse uses semantic equality, but file metadata tracks the raw bytes clients read back.
+            bool contentChanged = !string.Equals(asset.ThingDescription, json, StringComparison.Ordinal);
+            lock (asset.FileLock)
+            {
+                asset.ThingDescription = json;
+                asset.ParsedThingDescription = parsed;
+                fileNode.Size.Value = (ulong)payloadLength;
+                if (contentChanged && fileNode.LastModifiedTime != null)
+                {
+                    fileNode.LastModifiedTime.Value = DateTime.UtcNow;
+                }
+            }
+
+            return (ServiceResult.Good, unchanged);
         }
     }
 

@@ -4,7 +4,10 @@ using FluentAssertions;
 using NUnit.Framework;
 using Opc.Ua;
 using System;
+using System.Globalization;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -25,21 +28,18 @@ public partial class WotConTests
     private const uint ConnectionTestTypeMethodId = 75;
     private const uint WoTAssetConfigurationTypeId = 105;
 
-    [Test]
-    public async Task CreateAssetForEndpoint_RegistersAssetAndMaterializesEndpoint()
+    [TestCase("opcplc-sim://endpoint-first-{0}.invalid/")]
+    [TestCase("modbus+tcp://endpoint-first-{0}.invalid:502/1")]
+    [TestCase("http://endpoint-first-{0}.invalid/things/demo")]
+    [TestCase("https://endpoint-first-{0}.invalid/things/demo")]
+    [TestCase("opc.tcp://endpoint-first-{0}.invalid:4840")]
+    public async Task CreateAssetForEndpoint_MaterializesBindingSampleTd(string endpointFormat)
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var assetName = "CreateAFE_" + suffix;
-        var endpoint = $"opc.tcp://endpoint-first-{suffix}.invalid:4840";
+        var endpoint = string.Format(CultureInfo.InvariantCulture, endpointFormat, suffix);
 
-        var (status, outputs) = await CallAsync(
-            objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
-            methodId: WotConNodeId(CreateAssetForEndpointTypeMethodId),
-            arguments: new VariantCollection
-            {
-                new Variant(assetName),
-                new Variant(endpoint),
-            }).ConfigureAwait(false);
+        var (status, outputs) = await CallCreateAssetForEndpointAsync(assetName, endpoint).ConfigureAwait(false);
 
         StatusCode.IsGood(status).Should().BeTrue(
             "CreateAssetForEndpoint must succeed for fresh inputs (§6.3.5), got {0}", status);
@@ -47,11 +47,28 @@ public partial class WotConTests
         var assetId = outputs[0].Value as NodeId;
         NodeId.IsNull(assetId).Should().BeFalse("AssetId output must be a non-null NodeId");
 
-        // The supplied endpoint must surface via DiscoverAssets immediately — no TD upload
-        // round-trip required for the endpoint-first onboarding flow.
+        // The binding's sample TD is materialized: simulated variables and the action exist
+        // without a separate TD upload.
+        (await BrowseAssetVariableChildrenAsync(assetId).ConfigureAwait(false))
+            .Select(r => r.BrowseName.Name).Should().Contain(["temperature", "counter", "enabled"]);
+        (await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false))
+            .Should().Contain(r => r.BrowseName.Name == "reset");
+
+        // §6.3.1.1: the materialized TD is readable via WoTFile, with base = endpoint and
+        // title = AssetName.
+        var fileId = await ResolveWoTFileAsync(assetId).ConfigureAwait(false);
+        string storedTd = await ReadStoredTdAsync(fileId).ConfigureAwait(false);
+        using (var document = JsonDocument.Parse(storedTd))
+        {
+            document.RootElement.GetProperty("base").GetString().Should().Be(endpoint);
+            document.RootElement.GetProperty("title").GetString().Should().Be(assetName);
+        }
+
+        (await ReadFilePropertyAsync<ulong>(fileId, BrowseNames.Size).ConfigureAwait(false))
+            .Should().Be((ulong)Encoding.UTF8.GetByteCount(storedTd));
+
         var endpoints = await CallDiscoverAssetsAsync().ConfigureAwait(false);
-        endpoints.Should().Contain(endpoint,
-            "CreateAssetForEndpoint must make the endpoint visible to DiscoverAssets without a TD upload");
+        endpoints.Should().Contain(endpoint, "the endpoint must be visible to DiscoverAssets without a TD upload");
 
         // §6.3.8 AssetEndpoint Property must be materialized under the new asset.
         var endpointPropId = await ResolveChildByBrowseNameAsync(
@@ -66,6 +83,64 @@ public partial class WotConTests
             },
             CancellationToken.None).ConfigureAwait(false);
         read.Results[0].Value.Should().Be(endpoint, "AssetEndpoint Property must carry the supplied URI verbatim");
+    }
+
+    [Test]
+    public async Task CreateAssetForEndpoint_TdUpload_ReplacesSampleTd()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var (status, outputs) = await CallCreateAssetForEndpointAsync(
+            "CreateAFEReplace_" + suffix, $"modbus+tcp://replace-{suffix}.invalid:502/1").ConfigureAwait(false);
+        StatusCode.IsGood(status).Should().BeTrue("CreateAssetForEndpoint must succeed, got {0}", status);
+        var assetId = (NodeId)outputs[0].Value;
+        var fileId = await ResolveWoTFileAsync(assetId).ConfigureAwait(false);
+
+        await UploadAndFinalizeTdAsync(fileId, $$"""
+            {
+              "title": "Replacement",
+              "base": "modbus+tcp://replace-{{suffix}}.invalid:502/1",
+              "properties": { "pressure": { "type": "number", "forms": [{ "href": "4?quantity=2" }] } }
+            }
+            """).ConfigureAwait(false);
+
+        (await BrowseAssetVariableChildrenAsync(assetId).ConfigureAwait(false))
+            .Select(r => r.BrowseName.Name).Should().Contain("pressure").And.NotContain("temperature");
+    }
+
+    [TestCase("", TestName = "CreateAssetForEndpoint_EmptyEndpoint_ReturnsBadInvalidArgument")]
+    [TestCase("plc-1", TestName = "CreateAssetForEndpoint_HostNameEndpoint_ReturnsBadInvalidArgument")]
+    [TestCase("10.0.0.1:502", TestName = "CreateAssetForEndpoint_HostPortEndpoint_ReturnsBadInvalidArgument")]
+    public async Task CreateAssetForEndpoint_EndpointWithoutScheme_ReturnsBadInvalidArgument(string endpoint)
+    {
+        var assetName = "CreateAFENoScheme_" + Guid.NewGuid().ToString("N")[..8];
+
+        var (status, _) = await CallCreateAssetForEndpointAsync(assetName, endpoint).ConfigureAwait(false);
+
+        status.Code.Should().Be(StatusCodes.BadInvalidArgument);
+        await AssertAssetNameIsFreeAsync(assetName).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task CreateAssetForEndpoint_UnsupportedScheme_ReturnsBadNotSupported()
+    {
+        var assetName = "CreateAFEUnsupported_" + Guid.NewGuid().ToString("N")[..8];
+
+        var (status, _) = await CallCreateAssetForEndpointAsync(assetName, "coap://unsupported.invalid/").ConfigureAwait(false);
+
+        status.Code.Should().Be(StatusCodes.BadNotSupported,
+            "no SupportedWoTBindings entry serves coap://, and there is no fallback to an empty asset");
+        await AssertAssetNameIsFreeAsync(assetName).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task CreateAssetForEndpoint_UnreachableSimulator_ReturnsBadNotFound()
+    {
+        var assetName = "CreateAFEUnreachable_" + Guid.NewGuid().ToString("N")[..8];
+
+        var (status, _) = await CallCreateAssetForEndpointAsync(assetName, "opcplc-unreachable://plc.invalid/").ConfigureAwait(false);
+
+        status.Code.Should().Be(StatusCodes.BadNotFound, "the unreachable simulator's asset is not found on the network");
+        await AssertAssetNameIsFreeAsync(assetName).ConfigureAwait(false);
     }
 
     [Test]
@@ -225,6 +300,26 @@ public partial class WotConTests
             "Configuration/License must be readable, got {0}", result.StatusCode);
         result.Value.Should().Be("MIT",
             "License surfaces the SPDX identifier of the simulator's license per §6.3.7");
+    }
+
+    private Task<(StatusCode Status, VariantCollection Outputs)> CallCreateAssetForEndpointAsync(string assetName, string endpoint)
+    {
+        return CallAsync(
+            objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
+            methodId: WotConNodeId(CreateAssetForEndpointTypeMethodId),
+            arguments: new VariantCollection { new Variant(assetName), new Variant(endpoint) });
+    }
+
+    /// <summary>
+    /// Asserts that a failed create left no asset behind: CreateAsset with the same name succeeds.
+    /// </summary>
+    private async Task AssertAssetNameIsFreeAsync(string assetName)
+    {
+        var (status, _) = await CallAsync(
+            objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
+            methodId: WotConNodeId(CreateAssetMethodInstanceId),
+            arguments: new VariantCollection { new Variant(assetName) }).ConfigureAwait(false);
+        StatusCode.IsGood(status).Should().BeTrue("a rejected create must not leave an asset named '{0}', got {1}", assetName, status);
     }
 
     /// <summary>
