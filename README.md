@@ -796,6 +796,9 @@ Options:
                                Default: False
       --ses, --simpleevents  add simple events simulation to address space.
                                Default: False
+      --referencecases       add static reference configurations to address
+                               space.
+                               Default: False
       --wotcon               add WoT-Con (Web of Things Connectivity) companion
                                spec to address space.
                                Default: False
