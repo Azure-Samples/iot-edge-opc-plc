@@ -464,8 +464,9 @@ public partial class WotConNodeManager
     /// is the asset endpoint and is checked the same way. <c>@context</c> only adds
     /// vocabulary and is not consulted.
     /// <list type="bullet">
-    /// <item><description>Missing or empty <c>forms</c>, a form without <c>href</c>, a
-    /// relative href without <c>base</c>, or a non-absolute <c>base</c>:
+    /// <item><description>Missing or empty <c>forms</c> (also Thing-level <c>forms</c> when
+    /// present), a form without <c>href</c>, a relative href without <c>base</c>, or a
+    /// <c>base</c> that is not a string holding an absolute URI (including blank strings):
     /// <c>Bad_DecodingError</c>.</description></item>
     /// <item><description>A scheme no mock binding serves: <c>Bad_NotSupported</c>.</description></item>
     /// <item><description>A scheme of an unreachable binding: <c>Bad_NotFound</c> ("asset was
@@ -475,6 +476,13 @@ public partial class WotConNodeManager
     /// </summary>
     internal ServiceResult ValidateThingDescriptionBindings(ThingDescriptionInfo td)
     {
+        if (td.HasInvalidBase)
+        {
+            return RejectThingDescription(
+                StatusCodes.BadDecodingError,
+                "Thing Description 'base' must be a string holding an absolute URI.");
+        }
+
         var uris = new List<(string Uri, string Scheme)>();
         string baseScheme = null;
         if (td.Base != null)

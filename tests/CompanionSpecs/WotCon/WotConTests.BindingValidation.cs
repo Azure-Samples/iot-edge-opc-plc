@@ -30,6 +30,16 @@ public partial class WotConTests
         TestName = "CloseAndUpdate_RelativeHrefWithoutBase_ReturnsBadDecodingError")]
     [TestCase("""{"title":"T","base":"plc-1"}""",
         TestName = "CloseAndUpdate_RelativeBase_ReturnsBadDecodingError")]
+    [TestCase("""{"title":"T","base":""}""",
+        TestName = "CloseAndUpdate_EmptyBase_ReturnsBadDecodingError")]
+    [TestCase("""{"title":"T","base":"   "}""",
+        TestName = "CloseAndUpdate_WhitespaceBase_ReturnsBadDecodingError")]
+    [TestCase("""{"title":"T","base":123}""",
+        TestName = "CloseAndUpdate_NumericBase_ReturnsBadDecodingError")]
+    [TestCase("""{"title":"T","base":null}""",
+        TestName = "CloseAndUpdate_NullBase_ReturnsBadDecodingError")]
+    [TestCase("""{"title":"T","base":"opcplc-sim://x/","forms":[]}""",
+        TestName = "CloseAndUpdate_EmptyThingLevelForms_ReturnsBadDecodingError")]
     public async Task CloseAndUpdate_InvalidForms_ReturnsBadDecodingError(string td)
     {
         var status = await UploadTdAsync("InvalidForms_", td).ConfigureAwait(false);
@@ -98,6 +108,24 @@ public partial class WotConTests
 
         (await BrowseAssetVariableChildrenAsync(assetId).ConfigureAwait(false))
             .Should().Contain(r => r.BrowseName.Name == "p");
+    }
+
+    [Test]
+    public async Task CloseAndUpdate_InvalidBase_KeepsExistingEndpoint()
+    {
+        // An invalid base must be rejected, not treated as omitted: otherwise the re-upload
+        // would clear the asset's AssetEndpoint and drop it from DiscoverAssets.
+        string endpoint = $"modbus+tcp://keep-endpoint-{Guid.NewGuid():N}.invalid:502/1";
+        var (_, fileId) = await CreateAssetAndResolveFileAsync(
+            "KeepEndpoint_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
+        string td = $$"""{"title":"T","base":"{{endpoint}}"}""";
+        await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
+
+        var status = await UploadTdToFileAsync(fileId, """{"title":"T","base":""}""").ConfigureAwait(false);
+
+        status.Code.Should().Be(StatusCodes.BadDecodingError);
+        (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(td);
+        (await CallDiscoverAssetsAsync().ConfigureAwait(false)).Should().Contain(endpoint);
     }
 
     [Test]
