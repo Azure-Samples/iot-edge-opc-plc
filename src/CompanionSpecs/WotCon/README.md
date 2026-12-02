@@ -171,7 +171,7 @@ Schemes are matched case-insensitively. BACnet and other protocols are not serve
 
 | Condition                                                                                                           | Result              |
 | ------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| A property, action or event without a non-empty `forms` array, a form without a string `href`, a relative `href` without `base`, or a `base` that is not an absolute URI | `Bad_DecodingError` |
+| A property, action or event without a non-empty `forms` array, an empty Thing-level `forms` array, a form without a string `href`, a relative `href` without `base`, or a `base` that is not a string holding an absolute URI (including `""` and `null`) | `Bad_DecodingError` |
 | The scheme of any `href` (resolved against `base`) or of `base` itself is not served by a binding                   | `Bad_NotSupported`  |
 | Any of those schemes belongs to `unreachableSimulator` ("asset was not found on the network")                       | `Bad_NotFound`      |
 
