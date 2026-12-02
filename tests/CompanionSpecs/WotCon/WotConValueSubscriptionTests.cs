@@ -41,8 +41,9 @@ public class WotConValueSubscriptionTests : SubscriptionTestsBase
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "SubscribedThing",
+              "base": "opcplc-sim://subscribed-thing.invalid/",
               "properties": {
-                "counter": { "type": "integer" }
+                "counter": { "type": "integer", "forms": [{ "href": "counter" }] }
               }
             }
             """;

@@ -29,10 +29,10 @@ public partial class WotConTests
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Boiler",
               "properties": {
-                "temperature": { "type": "number", "unit": "Cel", "description": "boiler outlet temperature" },
-                "running":     { "type": "boolean", "readOnly": true },
-                "setpoint":    { "type": "number", "writeOnly": true },
-                "samples":     { "type": "array", "items": { "type": "integer" } }
+                "temperature": { "type": "number", "unit": "Cel", "description": "boiler outlet temperature", "forms": [{ "href": "http://boiler.invalid/temperature" }] },
+                "running":     { "type": "boolean", "readOnly": true, "forms": [{ "href": "http://boiler.invalid/running" }] },
+                "setpoint":    { "type": "number", "writeOnly": true, "forms": [{ "href": "http://boiler.invalid/setpoint" }] },
+                "samples":     { "type": "array", "items": { "type": "integer" }, "forms": [{ "href": "http://boiler.invalid/samples" }] }
               }
             }
             """;
@@ -65,12 +65,13 @@ public partial class WotConTests
         var (assetId, fileId) = await CreateAssetAndResolveFileAsync(
             "Int64Asset_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
         string schema = isArray
-            ? """{ "type": "array", "items": { "type": "integer" }, "observable": false }"""
-            : """{ "type": "integer", "observable": false }""";
+            ? """{ "type": "array", "items": { "type": "integer" }, "observable": false, "forms": [{ "href": "counter" }] }"""
+            : """{ "type": "integer", "observable": false, "forms": [{ "href": "counter" }] }""";
         string td = $$"""
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Int64Properties",
+              "base": "opcplc-sim://int64-properties.invalid/",
               "properties": { "counter": {{schema}} }
             }
             """;
@@ -133,10 +134,11 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "AccessLevels",
+              "base": "modbus+tcp://access-levels.invalid:502/1",
               "properties": {
-                "ro":  { "type": "number", "readOnly": true },
-                "wo":  { "type": "number", "writeOnly": true },
-                "rw":  { "type": "number" }
+                "ro":  { "type": "number", "readOnly": true, "forms": [{ "href": "0?quantity=1" }] },
+                "wo":  { "type": "number", "writeOnly": true, "forms": [{ "href": "1?quantity=1" }] },
+                "rw":  { "type": "number", "forms": [{ "href": "2?quantity=1" }] }
               }
             }
             """;
@@ -164,8 +166,9 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "WithUnit",
+              "base": "opc.tcp://with-unit.invalid:4840",
               "properties": {
-                "temperature": { "type": "number", "unit": "Cel" }
+                "temperature": { "type": "number", "unit": "Cel", "forms": [{ "href": "?id=ns=2;s=Temperature" }] }
               }
             }
             """;
@@ -210,7 +213,8 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "First",
-              "properties": { "alpha": { "type": "number" } }
+              "base": "opcplc-sim://replace-properties.invalid/",
+              "properties": { "alpha": { "type": "number", "forms": [{ "href": "alpha" }] } }
             }
             """;
         await UploadAndFinalizeTdAsync(fileId, firstTd).ConfigureAwait(false);
@@ -222,7 +226,8 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Second",
-              "properties": { "beta": { "type": "boolean" } }
+              "base": "opcplc-sim://replace-properties.invalid/",
+              "properties": { "beta": { "type": "boolean", "forms": [{ "href": "beta" }] } }
             }
             """;
         await UploadAndFinalizeTdAsync(fileId, secondTd).ConfigureAwait(false);
