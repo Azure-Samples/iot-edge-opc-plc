@@ -7,5 +7,7 @@ stages:
   displayName: 'Build Images'
   dependsOn:
   - build
+  # acr-build.ps1 skips non-branch (PR) builds, so avoid the unnecessary Azure login on PRs
+  condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
   jobs:
   - template: tools/templates/acrbuild.yml
