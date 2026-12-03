@@ -812,8 +812,16 @@ public partial class PlcServer : ReverseConnectServer
                 (s, c) => new CompanionSpecs.WotCon.WotConNodeManager(s, c, TimeService, _logger)));
         }
 
-        var masterNodeManager = new MasterNodeManager(server, configuration, dynamicNamespaceUri: null,
-            initialFactories: factories.ToArrayOf());
+        if (PlcSimulation.AddAggregationSimulation)
+        {
+            factories.Add(new NodeManagerFactory(Aggregation.AggregationSimulationNodeManager.SimulationNamespaces,
+                (s, c) => new Aggregation.AggregationSimulationNodeManager(s, c, TimeService)));
+        }
+
+        MasterNodeManager masterNodeManager = PlcSimulation.AddAggregationSimulation
+            ? new Aggregation.AggregationMasterNodeManager(server, configuration, factories.ToArrayOf())
+            : new MasterNodeManager(server, configuration, dynamicNamespaceUri: null,
+                initialFactories: factories.ToArrayOf());
         return ValueTask.FromResult<IMasterNodeManager>(masterNodeManager);
     }
 

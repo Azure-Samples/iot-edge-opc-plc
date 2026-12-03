@@ -371,6 +371,19 @@ The pump objects (`Pump1`, `Pump2`) are located under the DI `DeviceSet` folder,
 
 A timer fires once per second and updates the simulated variables under `SystemRequirements` with new random values, and each pump raises a custom `PumpEventType` event — carrying the current `PumpId`, `FlowRate` and `Pressure` — sourced from the pump's `Events` folder. OPC UA clients can subscribe to the pump's `Events` folder to receive these events.
 
+## Aggregation (`--aggregation`)
+
+The option `--aggregation` adds three in-memory subsystems under **Objects > Aggregation**. It is disabled by default.
+
+`Temperature` and `Pressure` vary once per second, and `Running` toggles. `StaticValue` changes only through client writes.
+
+- `Sources` contains each subsystem's `ConnectionStatus` and `Data`.
+- `MergedData` exposes the available devices. An incomplete Browse reports `UncertainNotAllNodesAvailable` on its final page.
+- `SetAvailability` takes three Boolean arguments, one per subsystem, and applies them atomically. `true` makes a subsystem available.
+- `Reset` restores availability for all subsystems without resetting their values.
+
+During outages, source Values retain their last-good data and source timestamps with `UncertainNoCommunicationLastUsableValue`. Metadata remains available. Availability changes preserve NodeIds and do not generate model-change events.
+
 ## WoT-Con (OPC 10100-1)
 
 ### Address space and simulation (`--wotcon`)
@@ -941,6 +954,8 @@ Options:
                                Default: False
       --wotcon               add WoT-Con (Web of Things Connectivity) companion
                                spec to address space.
+                               Default: False
+      --aggregation          add aggregation server simulation nodes.
                                Default: False
       --dalm, --deterministicalarms=VALUE
                              add deterministic alarm simulation to address
