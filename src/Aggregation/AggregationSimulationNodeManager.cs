@@ -11,7 +11,7 @@ using System.Threading.Tasks;
 /// <summary>Simulates independent source outages behind a stable aggregation endpoint.</summary>
 public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, IBrowseAsyncNodeManager
 {
-    private const string NamespaceUri = OpcPlc.Namespaces.OpcPlcApplications + "Aggregation";
+    private const string NamespaceUri = OpcPlc.Namespaces.OpcPlcAggregation;
     internal static readonly ArrayOf<string> SimulationNamespaces =
         [NamespaceUri, NamespaceUri + "/Subsystem1", NamespaceUri + "/Subsystem2", NamespaceUri + "/Subsystem3"];
     private readonly object _stateLock = new();
@@ -91,7 +91,7 @@ public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, I
             var deviceType = new BaseObjectTypeState {
                 NodeId = new NodeId("DeviceType", subsystem.NamespaceIndex),
                 BrowseName = new QualifiedName("DeviceType", subsystem.NamespaceIndex),
-                DisplayName = new LocalizedText("DeviceType"),
+                DisplayName = new LocalizedText("en", "DeviceType"),
                 SuperTypeId = ObjectTypeIds.BaseObjectType,
                 OnCreateBrowser = CreateSourceBrowser,
             };
@@ -99,7 +99,7 @@ public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, I
             var device = new BaseObjectState(data) {
                 NodeId = new NodeId("Device", subsystem.NamespaceIndex),
                 BrowseName = new QualifiedName("Device", subsystem.NamespaceIndex),
-                DisplayName = new LocalizedText($"Subsystem {id} device"),
+                DisplayName = new LocalizedText("en", $"Subsystem {id} device"),
                 ReferenceTypeId = ReferenceTypeIds.Organizes,
                 TypeDefinitionId = deviceType.NodeId,
                 OnCreateBrowser = CreateSourceBrowser,
@@ -111,7 +111,7 @@ public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, I
             var unit = new PropertyState(temperature) {
                 NodeId = new NodeId("Device.Temperature.Unit", subsystem.NamespaceIndex),
                 BrowseName = new QualifiedName("Unit", subsystem.NamespaceIndex),
-                DisplayName = new LocalizedText("Unit"),
+                DisplayName = new LocalizedText("en", "Unit"),
                 ReferenceTypeId = ReferenceTypeIds.HasProperty,
                 TypeDefinitionId = VariableTypeIds.PropertyType,
                 DataType = DataTypeIds.String,
@@ -330,7 +330,7 @@ public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, I
         var folder = new FolderState(parent) {
             NodeId = new NodeId(identifier, NamespaceIndex),
             BrowseName = new QualifiedName(name, NamespaceIndex),
-            DisplayName = new LocalizedText(name),
+            DisplayName = new LocalizedText("en", name),
             ReferenceTypeId = ReferenceTypeIds.Organizes,
             TypeDefinitionId = ObjectTypeIds.FolderType,
         };
@@ -344,7 +344,7 @@ public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, I
         var variable = new AggregationVariableState(parent, _stateLock) {
             NodeId = new NodeId(identifier, namespaceIndex),
             BrowseName = new QualifiedName(name, namespaceIndex),
-            DisplayName = new LocalizedText(name),
+            DisplayName = new LocalizedText("en", name),
             ReferenceTypeId = ReferenceTypeIds.HasComponent,
             TypeDefinitionId = VariableTypeIds.BaseDataVariableType,
             DataType = dataType,
@@ -408,7 +408,7 @@ public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, I
         var method = new MethodState(parent) {
             NodeId = new NodeId(name, NamespaceIndex),
             BrowseName = new QualifiedName(name, NamespaceIndex),
-            DisplayName = new LocalizedText(name),
+            DisplayName = new LocalizedText("en", name),
             ReferenceTypeId = ReferenceTypeIds.HasComponent,
             Executable = true,
             UserExecutable = true,
