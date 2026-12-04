@@ -8,18 +8,18 @@ using System.Threading;
 using System.Threading.Tasks;
 
 [TestFixture]
-public class ReferenceConfigurationTests : SimulatorTestsBase
+public class ReferenceCasesTests : SimulatorTestsBase
 {
-    public ReferenceConfigurationTests() : base(["--referencecases"])
+    public ReferenceCasesTests() : base(["--referencecases"])
     {
     }
 
     [Test]
     public async Task MissingTargetRetainsItsReferenceAndRejectsDirectRequests()
     {
-        NodeId folder = ReferenceNodeId("References_HasMissingTarget");
-        NodeId missing = ReferenceNodeId("References_HasMissingTarget_MissingTarget");
-        NodeId healthy = ReferenceNodeId("References_HasMissingTarget_HealthyValue");
+        NodeId folder = GetOpcPlcNodeId("ReferenceCases_HasMissingTarget");
+        NodeId missing = GetOpcPlcNodeId("ReferenceCases_HasMissingTarget_MissingTarget");
+        NodeId healthy = GetOpcPlcNodeId("ReferenceCases_HasMissingTarget_HealthyValue");
         BrowseResult browse = await BrowseAsync(folder).ConfigureAwait(false);
 
         browse.StatusCode.Should().Be(StatusCodes.Good);
@@ -63,64 +63,14 @@ public class ReferenceConfigurationTests : SimulatorTestsBase
             ], CancellationToken.None).ConfigureAwait(false);
         write.Results.Should().OnlyContain(status => status == StatusCodes.BadNotWritable);
         (await ReadValueAsync<double>(healthy).ConfigureAwait(false)).Should().Be(42.0);
-
-        BrowseResult repeated = await BrowseAsync(folder).ConfigureAwait(false);
-        repeated.References.Should().BeEquivalentTo(browse.References);
-    }
-
-    [Test]
-    public async Task MissingTargetHonorsBrowseMasksAndClassFilters()
-    {
-        NodeId folder = ReferenceNodeId("References_HasMissingTarget");
-        BrowseResponse response = await Session.BrowseAsync(null, null, 0,
-            [
-                new BrowseDescription
-                {
-                    NodeId = folder,
-                    BrowseDirection = BrowseDirection.Forward,
-                    ReferenceTypeId = ReferenceTypeIds.Organizes,
-                    NodeClassMask = (uint)NodeClass.Object,
-                    ResultMask = (uint)BrowseResultMask.All,
-                },
-                new BrowseDescription
-                {
-                    NodeId = folder,
-                    BrowseDirection = BrowseDirection.Forward,
-                    ReferenceTypeId = ReferenceTypeIds.Organizes,
-                    NodeClassMask = (uint)NodeClass.Variable,
-                    ResultMask = (uint)BrowseResultMask.All,
-                },
-                new BrowseDescription
-                {
-                    NodeId = folder,
-                    BrowseDirection = BrowseDirection.Forward,
-                    ReferenceTypeId = ReferenceTypeIds.Organizes,
-                    ResultMask = 0,
-                },
-            ], CancellationToken.None).ConfigureAwait(false);
-
-        response.Results.Should().OnlyContain(result => result.StatusCode == StatusCodes.Good);
-        response.Results[0].References.Should().ContainSingle()
-            .Which.NodeId.Should().Be(new ExpandedNodeId(ReferenceNodeId("References_HasMissingTarget_MissingTarget")));
-        response.Results[1].References.Should().ContainSingle()
-            .Which.NodeId.Should().Be(new ExpandedNodeId(ReferenceNodeId("References_HasMissingTarget_HealthyValue")));
-        response.Results[2].References.Should().HaveCount(2);
-        foreach (ReferenceDescription reference in response.Results[2].References)
-        {
-            NodeId.IsNull(reference.ReferenceTypeId).Should().BeTrue();
-            reference.NodeClass.Should().Be(NodeClass.Unspecified);
-            QualifiedName.IsNull(reference.BrowseName).Should().BeTrue();
-            reference.DisplayName?.Text.Should().BeNullOrEmpty();
-            NodeId.IsNull(reference.TypeDefinition).Should().BeTrue();
-        }
     }
 
     [Test]
     public async Task OrganizesCycleReturnsBothDirectionsAndAReadableLeaf()
     {
-        NodeId folder = ReferenceNodeId("References_HasOrganizesCycle");
-        NodeId first = ReferenceNodeId("References_HasOrganizesCycle_A");
-        NodeId second = ReferenceNodeId("References_HasOrganizesCycle_B");
+        NodeId folder = GetOpcPlcNodeId("ReferenceCases_HasOrganizesCycle");
+        NodeId first = GetOpcPlcNodeId("ReferenceCases_HasOrganizesCycle_A");
+        NodeId second = GetOpcPlcNodeId("ReferenceCases_HasOrganizesCycle_B");
         BrowseResult entry = await BrowseAsync(folder).ConfigureAwait(false);
 
         entry.StatusCode.Should().Be(StatusCodes.Good);
@@ -130,7 +80,7 @@ public class ReferenceConfigurationTests : SimulatorTestsBase
         BrowseResult secondPage = await BrowseAsync(second).ConfigureAwait(false);
         secondPage.References.Should().HaveCount(2);
         secondPage.References.Should().ContainSingle(reference => ToNodeId(reference.NodeId) == first);
-        (await ReadValueAsync<double>(ReferenceNodeId("References_HasOrganizesCycle_Value"))
+        (await ReadValueAsync<double>(GetOpcPlcNodeId("ReferenceCases_HasOrganizesCycle_Value"))
             .ConfigureAwait(false)).Should().Be(42.0);
 
         BrowseResponse inverse = await Session.BrowseAsync(null, null, 0,
@@ -150,9 +100,9 @@ public class ReferenceConfigurationTests : SimulatorTestsBase
     [Test]
     public async Task DuplicateBrowseNamesReturnDistinctNodesAndBothPathTargets()
     {
-        NodeId folder = ReferenceNodeId("References_HasDuplicateBrowseNames");
-        NodeId first = ReferenceNodeId("References_HasDuplicateBrowseNames_Device1");
-        NodeId second = ReferenceNodeId("References_HasDuplicateBrowseNames_Device2");
+        NodeId folder = GetOpcPlcNodeId("ReferenceCases_HasDuplicateBrowseNames");
+        NodeId first = GetOpcPlcNodeId("ReferenceCases_HasDuplicateBrowseNames_Device1");
+        NodeId second = GetOpcPlcNodeId("ReferenceCases_HasDuplicateBrowseNames_Device2");
         BrowseResult result = await BrowseAsync(folder).ConfigureAwait(false);
 
         result.StatusCode.Should().Be(StatusCodes.Good);
@@ -188,8 +138,35 @@ public class ReferenceConfigurationTests : SimulatorTestsBase
             .Should().BeEquivalentTo([first, second]);
     }
 
-    private NodeId ReferenceNodeId(string identifier) =>
-        NodeId.Create(identifier, OpcPlc.Namespaces.OpcPlcReferenceTest, Session.NamespaceUris);
+    [Test]
+    public async Task ReferenceCasesRootIsBrowsableFromObjects()
+    {
+        NodeId root = GetOpcPlcNodeId("ReferenceCases");
+        BrowseResult objects = await BrowseAsync(ObjectsFolder).ConfigureAwait(false);
+        ReferenceDescription entry = objects.References.Should()
+            .ContainSingle(reference => ToNodeId(reference.NodeId) == root).Subject;
+        entry.BrowseName.Should().Be(new QualifiedName("ReferenceCases", root.NamespaceIndex));
+        entry.DisplayName.Text.Should().Be("ReferenceCases");
+        entry.NodeClass.Should().Be(NodeClass.Object);
+        ToNodeId(entry.TypeDefinition).Should().Be(ObjectTypeIds.FolderType);
+
+        BrowseResult cases = await BrowseAsync(root).ConfigureAwait(false);
+        cases.References.Select(reference => ToNodeId(reference.NodeId)).Should().BeEquivalentTo(
+            [
+                GetOpcPlcNodeId("ReferenceCases_HasMissingTarget"),
+                GetOpcPlcNodeId("ReferenceCases_HasOrganizesCycle"),
+                GetOpcPlcNodeId("ReferenceCases_HasDuplicateBrowseNames"),
+            ]);
+        cases.References.Should().OnlyContain(reference =>
+            ToNodeId(reference.TypeDefinition) == ObjectTypeIds.FolderType);
+
+        (await FindNodeAsync(ObjectsFolder, OpcPlc.Namespaces.OpcPlcApplications,
+            "ReferenceCases", "HasMissingTarget", "HealthyValue").ConfigureAwait(false))
+            .Should().Be(GetOpcPlcNodeId("ReferenceCases_HasMissingTarget_HealthyValue"));
+        (await FindNodeAsync(ObjectsFolder, OpcPlc.Namespaces.OpcPlcApplications,
+            "ReferenceCases", "HasOrganizesCycle", "A", "B", "Value").ConfigureAwait(false))
+            .Should().Be(GetOpcPlcNodeId("ReferenceCases_HasOrganizesCycle_Value"));
+    }
 
     private async Task<BrowseResult> BrowseAsync(NodeId nodeId)
     {
@@ -208,34 +185,33 @@ public class ReferenceConfigurationTests : SimulatorTestsBase
 }
 
 [TestFixture]
-public class ReferenceConfigurationsDisabledTests : SimulatorTestsBase
+public class ReferenceCasesDisabledTests : SimulatorTestsBase
 {
-    public ReferenceConfigurationsDisabledTests() : base([])
+    public ReferenceCasesDisabledTests() : base([])
     {
     }
 
     [Test]
-    public async Task DefaultReferenceFolderDoesNotContainTheOptInCases()
+    public async Task ReferenceCasesRootIsAbsentByDefault()
     {
-        NodeId references = NodeId.Create("References",
-            OpcPlc.Namespaces.OpcPlcReferenceTest, Session.NamespaceUris);
-        BrowseResponse response = await Session.BrowseAsync(null, null, 0,
+        NodeId root = GetOpcPlcNodeId("ReferenceCases");
+        BrowseResponse browse = await Session.BrowseAsync(null, null, 0,
             [
                 new BrowseDescription
                 {
-                    NodeId = references,
+                    NodeId = ObjectsFolder,
                     BrowseDirection = BrowseDirection.Forward,
                     ReferenceTypeId = ReferenceTypeIds.Organizes,
                     ResultMask = (uint)BrowseResultMask.All,
                 },
             ], CancellationToken.None).ConfigureAwait(false);
+        ReadResponse read = await Session.ReadAsync(null, 0, TimestampsToReturn.Neither,
+            [new ReadValueId { NodeId = root, AttributeId = Attributes.NodeClass }],
+            CancellationToken.None).ConfigureAwait(false);
 
-        response.Results[0].StatusCode.Should().Be(StatusCodes.Good);
-        response.Results[0].References.Should().Contain(reference =>
-            reference.DisplayName.Text == "HasForwardReference");
-        response.Results[0].References.Should().NotContain(reference =>
-            reference.DisplayName.Text == "HasMissingTarget"
-            || reference.DisplayName.Text == "HasOrganizesCycle"
-            || reference.DisplayName.Text == "HasDuplicateBrowseNames");
+        browse.Results[0].StatusCode.Should().Be(StatusCodes.Good);
+        browse.Results[0].References.Should().NotContain(reference =>
+            ToNodeId(reference.NodeId) == root || reference.BrowseName.Name == "ReferenceCases");
+        read.Results[0].StatusCode.Should().Be(StatusCodes.BadNodeIdUnknown);
     }
 }

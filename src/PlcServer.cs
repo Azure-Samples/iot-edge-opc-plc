@@ -579,8 +579,7 @@ public partial class PlcServer : ReverseConnectServer
 
         if (PlcSimulation.AddReferenceTestSimulation)
         {
-            SimulationNodeManager = new ReferenceNodeManager(
-                server, configuration, _logger, server.Telemetry, PlcSimulation.AddReferenceCases);
+            SimulationNodeManager = new ReferenceNodeManager(server, configuration, _logger, server.Telemetry);
             nodeManagers.Add(SimulationNodeManager);
         }
 

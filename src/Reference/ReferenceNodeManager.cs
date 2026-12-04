@@ -42,24 +42,13 @@ namespace OpcPlc.Reference
 
     public class ReferenceNodeManager : CustomNodeManager2
     {
-        private readonly bool _addReferenceCases;
-
         #region Constructors
         /// <summary>
         /// Initializes the node manager.
         /// </summary>
-        public ReferenceNodeManager(
-            IServerInternal server, ApplicationConfiguration configuration, ILogger logger, ITelemetryContext telemetryContext)
-            : this(server, configuration, logger, telemetryContext, false)
-        {
-        }
-
-        public ReferenceNodeManager(
-            IServerInternal server, ApplicationConfiguration configuration, ILogger logger,
-            ITelemetryContext telemetryContext, bool addReferenceCases)
+            public ReferenceNodeManager(IServerInternal server, ApplicationConfiguration configuration, ILogger logger, ITelemetryContext telemetryContext)
             : base(server, configuration, [OpcPlc.Namespaces.OpcPlcReferenceTest])
         {
-            _addReferenceCases = addReferenceCases;
             _logger = logger ?? throw new ArgumentNullException(nameof(logger));
             _telemetryContext = telemetryContext ?? throw new ArgumentNullException(nameof(telemetryContext));
             SystemContext.NodeIdFactory = this;
@@ -686,10 +675,6 @@ namespace OpcPlc.Reference
 
                     BaseDataVariableState hasForwardAndInverseReferences = CreateMeshVariable(referencesFolder, referencesPrefix + "HasForwardAndInverseReference", "HasForwardAndInverseReference", hasForwardReference, hasInverseReference, has3InverseReference, has3InverseReferences, variables[0]);
                     variables.Add(hasForwardAndInverseReferences);
-                    if (_addReferenceCases)
-                    {
-                        CreateReferenceCases(referencesFolder);
-                    }
                     #endregion
 
                     #region AccessRights
@@ -1542,49 +1527,6 @@ namespace OpcPlc.Reference
             parent?.AddChild(folder);
 
             return folder;
-        }
-
-        private void CreateReferenceCases(FolderState referencesFolder)
-        {
-            FolderState missingFolder = CreateFolder(
-                referencesFolder, "References_HasMissingTarget", "HasMissingTarget");
-            CreateStaticReferenceValue(missingFolder, "References_HasMissingTarget_HealthyValue", "HealthyValue", 42.0);
-            BaseObjectState missingTarget = CreateObject(
-                null, "References_HasMissingTarget_MissingTarget", "MissingTarget");
-            AddPredefinedNode(SystemContext, missingTarget);
-            missingFolder.AddReferences([new NodeStateReference(ReferenceTypeIds.Organizes, false, missingTarget)]);
-            // Keep the incoming reference and its metadata after deleting the target before clients connect.
-            RemovePredefinedNode(SystemContext, missingTarget, []);
-
-            FolderState cycleFolder = CreateFolder(
-                referencesFolder, "References_HasOrganizesCycle", "HasOrganizesCycle");
-            FolderState first = CreateFolder(cycleFolder, "References_HasOrganizesCycle_A", "A");
-            FolderState second = CreateFolder(first, "References_HasOrganizesCycle_B", "B");
-            second.AddReference(ReferenceTypeIds.Organizes, false, first.NodeId);
-            first.AddReference(ReferenceTypeIds.Organizes, true, second.NodeId);
-            CreateStaticReferenceValue(second, "References_HasOrganizesCycle_Value", "Value", 42.0);
-
-            FolderState duplicatesFolder = CreateFolder(
-                referencesFolder, "References_HasDuplicateBrowseNames", "HasDuplicateBrowseNames");
-            for (int id = 1; id <= 2; id++)
-            {
-                string prefix = $"References_HasDuplicateBrowseNames_Device{id}";
-                BaseObjectState device = CreateObject(duplicatesFolder, prefix, "Device");
-                device.DisplayName = new LocalizedText("en", $"Device {id}");
-                BaseDataVariableState value = CreateStaticReferenceValue(device, prefix + "_Value", "Value", 40.0 + id);
-                value.ReferenceTypeId = ReferenceTypeIds.HasComponent;
-            }
-        }
-
-        private BaseDataVariableState CreateStaticReferenceValue(NodeState parent, string path, string name, double value)
-        {
-            BaseDataVariableState variable = CreateVariable(parent, path, name, DataTypeIds.Double, ValueRanks.Scalar);
-            variable.Value = value;
-            variable.AccessLevel = AccessLevels.CurrentRead;
-            variable.UserAccessLevel = AccessLevels.CurrentRead;
-            variable.WriteMask = AttributeWriteMask.None;
-            variable.UserWriteMask = AttributeWriteMask.None;
-            return variable;
         }
 
         /// <summary>
