@@ -36,6 +36,8 @@ public class PlcSimulation
     // Add WoT-Con (Web of Things Connectivity) companion spec node manager to address space.
     public bool AddWotConSimulation { get; set; }
 
+    public bool AddAggregationSimulation { get; set; }
+
     public string DeterministicAlarmSimulationFile { get; set; }
 
     public uint EventInstanceCount { get; set; }
