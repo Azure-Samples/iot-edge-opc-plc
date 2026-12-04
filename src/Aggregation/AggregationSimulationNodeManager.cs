@@ -9,7 +9,7 @@ using System.Linq;
 /// <summary>Simulates independent source outages behind a stable aggregation endpoint.</summary>
 public sealed class AggregationSimulationNodeManager : CustomNodeManager2
 {
-    private const string NamespaceUri = OpcPlc.Namespaces.OpcPlcApplications + "Aggregation";
+    private const string NamespaceUri = OpcPlc.Namespaces.OpcPlcAggregation;
     private readonly TimeService _timeService;
     private readonly List<Subsystem> _subsystems = [];
     private readonly List<IDisposable> _simulations = [];
@@ -71,7 +71,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
                 var deviceType = new BaseObjectTypeState {
                     NodeId = new NodeId("DeviceType", subsystem.NamespaceIndex),
                     BrowseName = new QualifiedName("DeviceType", subsystem.NamespaceIndex),
-                    DisplayName = "DeviceType",
+                    DisplayName = new LocalizedText("en", "DeviceType"),
                     SuperTypeId = ObjectTypeIds.BaseObjectType,
                     OnCreateBrowser = CreateSourceBrowser,
                 };
@@ -79,7 +79,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
                 var device = new BaseObjectState(data) {
                     NodeId = new NodeId("Device", subsystem.NamespaceIndex),
                     BrowseName = new QualifiedName("Device", subsystem.NamespaceIndex),
-                    DisplayName = $"Subsystem {id} device",
+                    DisplayName = new LocalizedText("en", $"Subsystem {id} device"),
                     ReferenceTypeId = ReferenceTypeIds.Organizes,
                     TypeDefinitionId = deviceType.NodeId,
                     OnCreateBrowser = CreateSourceBrowser,
@@ -91,7 +91,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
                 var unit = new PropertyState<string>(temperature) {
                     NodeId = new NodeId("Device.Temperature.Unit", subsystem.NamespaceIndex),
                     BrowseName = new QualifiedName("Unit", subsystem.NamespaceIndex),
-                    DisplayName = "Unit",
+                    DisplayName = new LocalizedText("en", "Unit"),
                     ReferenceTypeId = ReferenceTypeIds.HasProperty,
                     TypeDefinitionId = VariableTypeIds.PropertyType,
                     DataType = DataTypeIds.String,
@@ -117,7 +117,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
             setAvailability.InputArguments = new PropertyState<Argument[]>(setAvailability) {
                 NodeId = new NodeId("SetAvailability.InputArguments", NamespaceIndex),
                 BrowseName = BrowseNames.InputArguments,
-                DisplayName = BrowseNames.InputArguments,
+                DisplayName = new LocalizedText("en", BrowseNames.InputArguments),
                 TypeDefinitionId = VariableTypeIds.PropertyType,
                 ReferenceTypeId = ReferenceTypeIds.HasProperty,
                 DataType = DataTypeIds.Argument,
@@ -308,7 +308,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
         var folder = new FolderState(parent) {
             NodeId = new NodeId(identifier, NamespaceIndex),
             BrowseName = new QualifiedName(name, NamespaceIndex),
-            DisplayName = name,
+            DisplayName = new LocalizedText("en", name),
             ReferenceTypeId = ReferenceTypeIds.Organizes,
             TypeDefinitionId = ObjectTypeIds.FolderType,
         };
@@ -322,7 +322,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
         var variable = new BaseDataVariableState(parent) {
             NodeId = new NodeId(identifier, namespaceIndex),
             BrowseName = new QualifiedName(name, namespaceIndex),
-            DisplayName = name,
+            DisplayName = new LocalizedText("en", name),
             ReferenceTypeId = ReferenceTypeIds.HasComponent,
             TypeDefinitionId = VariableTypeIds.BaseDataVariableType,
             DataType = dataType,
@@ -376,7 +376,7 @@ public sealed class AggregationSimulationNodeManager : CustomNodeManager2
         var method = new MethodState(parent) {
             NodeId = new NodeId(name, NamespaceIndex),
             BrowseName = new QualifiedName(name, NamespaceIndex),
-            DisplayName = name,
+            DisplayName = new LocalizedText("en", name),
             ReferenceTypeId = ReferenceTypeIds.HasComponent,
             Executable = true,
             UserExecutable = true,

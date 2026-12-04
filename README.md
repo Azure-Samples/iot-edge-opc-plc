@@ -261,13 +261,13 @@ The pump objects (`Pump1`, `Pump2`) are located under the DI `DeviceSet` folder,
 
 A timer fires once per second and updates the simulated variables under `SystemRequirements` with new random values, and each pump raises a custom `PumpEventType` event — carrying the current `PumpId`, `FlowRate` and `Pressure` — sourced from the pump's `Events` folder. OPC UA clients can subscribe to the pump's `Events` folder to receive these events.
 
-## Aggregation (`--aggregation`)
+## Aggregation
 
-The option `--aggregation` adds three in-memory subsystems under **Objects > Aggregation**. It is disabled by default.
+The option `--aggregation` adds three in-memory subsystems under **Objects > Aggregation**, in the namespace `http://microsoft.com/Opc/OpcPlc/Aggregation`. It is disabled by default.
 
 `Temperature` and `Pressure` vary once per second, and `Running` toggles. `StaticValue` changes only through client writes.
 
-- `Sources` contains each subsystem's `ConnectionStatus` and `Data`.
+- `Sources` contains each subsystem's `ConnectionStatus` and `Data`. The nodes under `Data` use the namespace `http://microsoft.com/Opc/OpcPlc/Aggregation/Subsystem<N>`.
 - `MergedData` exposes the available devices. An incomplete Browse reports `UncertainNotAllNodesAvailable` on its final page.
 - `SetAvailability` takes three Boolean arguments, one per subsystem, and applies them atomically. `true` makes a subsystem available.
 - `Reset` restores availability for all subsystems without resetting their values.
@@ -806,7 +806,7 @@ Options:
       --wotcon               add WoT-Con (Web of Things Connectivity) companion
                                spec to address space.
                                Default: False
-      --aggregation          add aggregation server simulation nodes.
+      --aggregation          add aggregation simulation to address space.
                                Default: False
       --dalm, --deterministicalarms=VALUE
                              add deterministic alarm simulation to address

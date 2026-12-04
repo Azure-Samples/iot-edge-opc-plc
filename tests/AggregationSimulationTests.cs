@@ -14,7 +14,7 @@ using System.Threading.Tasks;
 [TestFixture]
 public class AggregationSimulationTests : SimulatorTestsBase
 {
-    private const string AggregationNamespace = "http://microsoft.com/Opc/OpcPlc/Aggregation";
+    private const string AggregationNamespace = OpcPlc.Namespaces.OpcPlcAggregation;
 
     public AggregationSimulationTests() : base(["--aggregation"])
     {
@@ -684,27 +684,6 @@ public class AggregationSimulationTests : SimulatorTestsBase
         return references;
     }
 
-    [TestFixture]
-    public class AggregationSimulationDisabledTests : SimulatorTestsBase
-    {
-        [Test]
-        public async Task NormalPlcDoesNotExposeAggregationControls()
-        {
-            BrowseResponse response = await Session.BrowseAsync(null, null, 0,
-                [
-                    new BrowseDescription
-                    {
-                        NodeId = ObjectsFolder,
-                        BrowseDirection = BrowseDirection.Forward,
-                        ReferenceTypeId = ReferenceTypeIds.Organizes,
-                        ResultMask = (uint)BrowseResultMask.BrowseName,
-                    },
-                ], CancellationToken.None).ConfigureAwait(false);
-            response.Results[0].References.Should().NotContain(reference =>
-                reference.BrowseName.Name == "Aggregation");
-        }
-    }
-
     private async Task<BrowseResult> BrowseNextAsync(byte[] continuationPoint)
     {
         BrowseNextResponse response = await Session.BrowseNextAsync(
@@ -723,27 +702,33 @@ public class AggregationSimulationTests : SimulatorTestsBase
 
     private async Task SetAvailabilityAsync(bool subsystem1, bool subsystem2, bool subsystem3)
     {
-        CallMethodResult result = await CallAsync("SetAvailability",
-            [new Variant(subsystem1), new Variant(subsystem2), new Variant(subsystem3)]).ConfigureAwait(false);
-        result.StatusCode.Should().Be(StatusCodes.Good);
+        await Session.CallAsync(LocalId("AggregationSimulation"), LocalId("SetAvailability"),
+            args: [subsystem1, subsystem2, subsystem3]).ConfigureAwait(false);
     }
 
     private async Task ResetAsync()
     {
-        (await CallAsync("Reset", []).ConfigureAwait(false)).StatusCode.Should().Be(StatusCodes.Good);
+        await Session.CallAsync(LocalId("AggregationSimulation"), LocalId("Reset")).ConfigureAwait(false);
     }
+}
 
-    private async Task<CallMethodResult> CallAsync(string methodName, VariantCollection arguments)
+[TestFixture]
+public class AggregationSimulationDisabledTests : SimulatorTestsBase
+{
+    [Test]
+    public async Task NormalPlcDoesNotExposeAggregationControls()
     {
-        CallResponse response = await Session.CallAsync(null,
+        BrowseResponse response = await Session.BrowseAsync(null, null, 0,
             [
-                new CallMethodRequest
+                new BrowseDescription
                 {
-                    ObjectId = LocalId("AggregationSimulation"),
-                    MethodId = LocalId(methodName),
-                    InputArguments = arguments,
+                    NodeId = ObjectsFolder,
+                    BrowseDirection = BrowseDirection.Forward,
+                    ReferenceTypeId = ReferenceTypeIds.Organizes,
+                    ResultMask = (uint)BrowseResultMask.BrowseName,
                 },
             ], CancellationToken.None).ConfigureAwait(false);
-        return response.Results.Should().ContainSingle().Subject;
+        response.Results[0].References.Should().NotContain(reference =>
+            reference.BrowseName.Name == "Aggregation");
     }
 }
