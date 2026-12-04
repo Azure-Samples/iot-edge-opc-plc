@@ -630,6 +630,11 @@ public partial class PlcServer : ReverseConnectServer
             nodeManagers.Add(wotConNodeManager);
         }
 
+        if (PlcSimulation.AddAggregationSimulation)
+        {
+            nodeManagers.Add(new Aggregation.AggregationSimulationNodeManager(server, configuration, TimeService));
+        }
+
         var masterNodeManager = new MasterNodeManager(server, configuration, dynamicNamespaceUri: null, nodeManagers.ToArray());
 
         return masterNodeManager;

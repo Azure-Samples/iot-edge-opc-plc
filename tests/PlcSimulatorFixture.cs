@@ -77,6 +77,11 @@ public class PlcSimulatorFixture
     public PlcServer PlcServer => _opcPlcServer.PlcServer;
 
     /// <summary>
+    /// Called before each read of the mocked time.
+    /// </summary>
+    public Action ClockRead { get; set; }
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="PlcSimulatorFixture"/> class.
     /// </summary>
     /// <param name="args">Command-line arguments to be passed to the simulator.</param>
@@ -127,10 +132,10 @@ public class PlcSimulatorFixture
         _opcPlcServer.TimeService = mock.Object;
 
         mock.Setup(f => f.Now())
-            .Returns(() => _now);
+            .Returns(() => ReadClock());
 
         mock.Setup(f => f.UtcNow())
-            .Returns(() => _now);
+            .Returns(() => ReadClock());
 
         // The simulator program command line.
         // Passed args override the following defaults.
@@ -292,6 +297,12 @@ public class PlcSimulatorFixture
     }
 
     private static bool CloseTo(double a, double b) => Math.Abs(a - b) <= Math.Abs(a * .00001);
+
+    private DateTime ReadClock()
+    {
+        ClockRead?.Invoke();
+        return _now;
+    }
 
     private async Task<ApplicationConfiguration> GetConfigurationAsync()
     {
