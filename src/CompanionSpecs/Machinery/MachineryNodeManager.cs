@@ -44,7 +44,7 @@ public sealed class MachineryNodeManager : AsyncCustomNodeManager
         cancellationToken.ThrowIfCancellationRequested();
         var predefinedNodes = new NodeStateCollection();
         var nodeSet = NodeSetXmlCache.Read(NodeSetXmlRelativePath);
-        NamespaceMetadataImport.Import(nodeSet, context, predefinedNodes);
+        nodeSet.Import(context, predefinedNodes);
 
         cancellationToken.ThrowIfCancellationRequested();
         return ValueTask.FromResult(predefinedNodes);

@@ -289,7 +289,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
         try
         {
             var nodeSet = NodeSetXmlCache.Read(NodeSetXmlRelativePath);
-            NamespaceMetadataImport.Import(nodeSet, context, predefinedNodes);
+            nodeSet.Import(context, predefinedNodes);
         }
         catch (Exception ex)
         {

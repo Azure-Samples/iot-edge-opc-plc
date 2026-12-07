@@ -33,6 +33,17 @@ and the [2.0.3 release notes](https://github.com/OPCFoundation/UA-.NETStandard/r
   `OperationContext.RestoreHistoryContinuationPoint` / `SaveHistoryContinuationPoint` instead of the
   context-free `ISessionContinuationPoints.RestoreHistory` / `SaveHistory`, so points are bound to
   their HistoryRead request.
+- **Namespace metadata workaround removed:** 2.0.3's `NamespaceMetadataRegistry` recognizes untyped
+  `NamespaceMetadataType` objects from plain NodeSet imports, so it no longer adds an empty duplicate
+  under `Server/Namespaces`. The 2.0.2 `NamespaceMetadataImport` helper is deleted and the six
+  NodeSet loaders use `UANodeSet.Import` again. The `NamespaceMetadataTests` regression tests pass
+  unchanged, and user `--nodeset` files are now covered too. The PLC-namespace version override in
+  `PlcServer.PublishNamespaceMetadataAsync` stays: those namespaces have no NodeSet metadata, and
+  the `opcplc` executable emits no `ModelDependency` attributes for the SDK to read.
+- The other SDK issues reported during the 2.0.2 adoption are also fixed in 2.0.3: NodeSet linking
+  no longer keeps both a typed slot child and the generic imported child, the Onboarding model
+  declares the GDS version (no more `MODELGEN012` in the test project), and `UA0021` no longer
+  reports members named `CertificateValidator`. None needed an OPC PLC change.
 - **Anonymous access (behavior preserved):** hosted 2.0.3 servers make anonymous sessions read-only
   unless configured otherwise. OPC PLC sets `OpcUaServerOptions.AnonymousAccess = Unrestricted`
   in `PlcServerHost`, so anonymous clients can still write and call methods; `--daa` still
@@ -84,7 +95,8 @@ All seven central SDK pins and the standalone sample client use stable `2.0.2`, 
   per-client limit. Reverse-connect URLs and timing options remain supported; `--msec` /
   `--maxsessioncount` continues to cap total server sessions.
 - NodeSet2 imports type their `NamespaceMetadataType` objects as `NamespaceMetadataState`, with each
-  property in its generated slot (`NamespaceMetadataImport`). The SDK's namespace metadata publisher
+  property in its generated slot (`NamespaceMetadataImport`; removed again with SDK 2.0.3, which
+  fixes this in the SDK). The SDK's namespace metadata publisher
   and registry only recognize typed metadata; a generic import made them add a second, empty object
   under `Server/Namespaces` for DI, IA, Machinery, Pumps, WoT-Con and Boiler, so clients could read a
   null `NamespaceVersion`. NodeIds and values are unchanged; this behavior already existed with 2.0.1.
