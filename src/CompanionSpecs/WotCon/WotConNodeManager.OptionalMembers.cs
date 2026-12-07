@@ -141,7 +141,7 @@ public partial class WotConNodeManager
         prop.UserAccessLevel = AccessLevels.CurrentRead;
         prop.Value = ((string[])WotConBindings.SupportedBindings.Clone()).ToArrayOf();
         prop.StatusCode = StatusCodes.Good;
-        prop.Timestamp = DateTime.UtcNow;
+        prop.Timestamp = _timeService.UtcNow();
 
         managementObject.AddChild(prop);
         AddPredefinedNodeSynchronously(prop);
@@ -179,7 +179,7 @@ public partial class WotConNodeManager
         license.UserAccessLevel = AccessLevels.CurrentRead;
         license.Value = ServerLicenseSpdx;
         license.StatusCode = StatusCodes.Good;
-        license.Timestamp = DateTime.UtcNow;
+        license.Timestamp = _timeService.UtcNow();
 
         configObject.AddChild(license);
         managementObject.AddChild(configObject);

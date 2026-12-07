@@ -13,6 +13,10 @@ using System.Text;
 
 public static class SimAlarmNodeModel
 {
+    // The context's SystemHandle is the simulated backend, which owns the script engine's clock.
+    private static DateTime UtcNow(ISystemContext context) =>
+        context.SystemHandle is SimBackendService backend ? backend.UtcNow() : DateTime.UtcNow;
+
     public static ConditionState Create(
         ISystemContext context, BaseObjectState source, SimAlarmStateBackend alarm, NodeId branchId)
     {
@@ -42,7 +46,7 @@ public static class SimAlarmNodeModel
         node.SourceNode.Value = source.NodeId;
         node.SourceName.Value = source.SymbolicName;
         node.ConditionName.Value = node.SymbolicName;
-        node.Time.Value = DateTime.UtcNow;
+        node.Time.Value = UtcNow(context);
         node.ReceiveTime.Value = node.Time.Value;
         node.BranchId.Value = branchId;
         return node;
@@ -84,7 +88,7 @@ public static class SimAlarmNodeModel
         node.EventId.Value = (ByteString)(eventId != null
             ? Encoding.UTF8.GetBytes(eventId)
             : Guid.NewGuid().ToByteArray());
-        node.Time.Value = DateTime.UtcNow;
+        node.Time.Value = UtcNow(context);
         node.ReceiveTime.Value = node.Time.Value;
         node.Retain.Value = true;
 

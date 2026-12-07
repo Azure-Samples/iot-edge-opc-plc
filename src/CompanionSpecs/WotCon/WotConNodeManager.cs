@@ -955,7 +955,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
 
         if (fileNode.LastModifiedTime != null)
         {
-            fileNode.LastModifiedTime.Value = DateTime.UtcNow;
+            fileNode.LastModifiedTime.Value = _timeService.UtcNow();
         }
 
         // Wire per-asset handlers onto the auto-generated standard FileType methods.
@@ -1479,7 +1479,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
                     fileNode.Size.Value = (ulong)payload.Length;
                     if (contentChanged && fileNode.LastModifiedTime != null)
                     {
-                        fileNode.LastModifiedTime.Value = DateTime.UtcNow;
+                        fileNode.LastModifiedTime.Value = _timeService.UtcNow();
                     }
                 }
 
@@ -1579,7 +1579,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             fileNode.Size.Value = 0UL;
             if (hadStoredTd && fileNode.LastModifiedTime != null)
             {
-                fileNode.LastModifiedTime.Value = DateTime.UtcNow;
+                fileNode.LastModifiedTime.Value = _timeService.UtcNow();
             }
         }
 
@@ -1628,7 +1628,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
         endpointProp.UserAccessLevel = AccessLevels.CurrentRead;
         endpointProp.Value = asset.AssetEndpoint;
         endpointProp.StatusCode = StatusCodes.Good;
-        endpointProp.Timestamp = DateTime.UtcNow;
+        endpointProp.Timestamp = _timeService.UtcNow();
 
         assetNode.AddChild(endpointProp);
         await AddPredefinedNodeAsync(context, endpointProp, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
@@ -1691,9 +1691,9 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
                 // observable=false leaves MinimumSamplingInterval at -1 (Indeterminate) so clients
                 // requesting a subscription get a clear sampling-not-supported signal.
                 MinimumSamplingInterval = property.Observable ? 1000.0 : -1.0,
-                Value = WotMockValueGenerator.Generate(dataType, valueRank),
+                Value = WotMockValueGenerator.Generate(dataType, valueRank, _timeService.UtcNow()),
                 StatusCode = StatusCodes.Good,
-                Timestamp = DateTime.UtcNow,
+                Timestamp = _timeService.UtcNow(),
             };
 
             // TD `unit` → standard EngineeringUnits property on the variable.
@@ -1861,7 +1861,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
         for (int i = 0; i < count; i++)
         {
             var (dataType, valueRank) = ThingDescriptionParser.GetUaType(action.Output[i]);
-            outputArguments[i] = WotMockValueGenerator.Generate(dataType, valueRank);
+            outputArguments[i] = WotMockValueGenerator.Generate(dataType, valueRank, _timeService.UtcNow());
         }
 
         return ServiceResult.Good;

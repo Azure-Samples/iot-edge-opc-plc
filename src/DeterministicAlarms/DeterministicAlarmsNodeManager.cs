@@ -32,7 +32,7 @@ public partial class DeterministicAlarmsNodeManager : AsyncCustomNodeManager
     public DeterministicAlarmsNodeManager(IServerInternal server, ApplicationConfiguration configuration, TimeService timeService, string scriptFileName, ILogger logger) : base(server, configuration)
     {
         SystemContext.NodeIdFactory = this;
-        SystemContext.SystemHandle = _system = new SimBackendService();
+        SystemContext.SystemHandle = _system = new SimBackendService(timeService);
         _timeService = timeService;
         _logger = logger;
 
@@ -165,7 +165,8 @@ public partial class DeterministicAlarmsNodeManager : AsyncCustomNodeManager
     {
         alarm.Reason = scriptEvent.Reason;
         alarm.Severity = scriptEvent.Severity;
-        alarm.Time = DateTime.UtcNow;
+        DateTime now = _timeService.UtcNow();
+        alarm.Time = now;
 
         foreach (var stateChange in scriptEvent.StateChanges)
         {
@@ -173,11 +174,11 @@ public partial class DeterministicAlarmsNodeManager : AsyncCustomNodeManager
             {
                 case ConditionStates.Enabled:
                     alarm.SetStateBits(SimConditionStatesEnum.Enabled, stateChange.State);
-                    alarm.EnableTime = DateTime.UtcNow;
+                    alarm.EnableTime = now;
                     break;
                 case ConditionStates.Activated:
                     alarm.SetStateBits(SimConditionStatesEnum.Active, stateChange.State);
-                    alarm.ActiveTime = DateTime.UtcNow;
+                    alarm.ActiveTime = now;
                     break;
                 default:
                     break;

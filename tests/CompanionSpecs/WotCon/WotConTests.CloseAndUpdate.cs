@@ -74,7 +74,8 @@ public partial class WotConTests
         };
         try
         {
-            await Task.Delay(20).ConfigureAwait(false);
+            // Advance the simulation clock so an unwanted LastModifiedTime update would be observable.
+            FireTimersWithPeriod(TimeSpan.FromSeconds(1), numberOfTimes: 1);
             uint handle = await OpenWriteAsync(fileId, Encoding.UTF8.GetBytes(
                 """{"title":"A","properties":{"temperature":{"type":"number"}}}""")).ConfigureAwait(false);
             var (status, _) = await CallAsync(

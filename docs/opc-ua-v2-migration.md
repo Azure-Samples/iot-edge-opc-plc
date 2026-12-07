@@ -56,6 +56,30 @@ and the [2.0.3 release notes](https://github.com/OPCFoundation/UA-.NETStandard/r
   restores used a session-only config with `https://www.nuget.org/api/v2/` as the package source
   and the proxy as `auditSources`. Auditing stayed enabled and no persistent feed settings changed.
 
+Architecture alignment with 2.0.x (follows the upstream
+[migration guides](https://github.com/OPCFoundation/UA-.NETStandard/tree/master/docs/migrate)):
+
+- **Async startup and disposal:** `Program.Main` awaits `OpcPlcServer.StartAsync` instead of blocking
+  on it. `PlcServer` and `WotConNodeManager` clean up in `DisposeAsyncCore`. `StandardServer.DisposeAsync`
+  never calls `Dispose(bool)`, and `AsyncCustomNodeManager.Dispose(bool)` must not block, so cleanup in
+  `Dispose(bool)` was skipped or blocked a thread. Chaos stop is awaited in `OnServerStoppingAsync`.
+- **WoT-Con model-change events:** assets get a `NodeVersion` (`EnableModelChangeTrackingFor`), the
+  Part 5 §9.32.2 precondition for model-change events. The SDK's `ModelChangeAggregator` /
+  `EmitModelChange` and the automatic `DeleteNodeAsync` emission replace the hand-built
+  `GeneralModelChangeEvent`, and the asset's `NodeVersion` is bumped on every change. The event
+  shape is unchanged: source `Server`, one change for the asset, `AffectedType` `BaseObjectType`.
+  A TD upload deletes its replaced nodes with `emitModelChange: false` and reports one aggregated
+  `ReferenceAdded`/`ReferenceDeleted` change on the asset, not one event per node. A rollback of an
+  unannounced asset emits nothing.
+- **Single simulation clock:** WoT-Con timestamps, `LastModifiedTime` and seed values, plus
+  deterministic alarm `Time`/`EnableTime`/`ActiveTime`, read `TimeService` like the other simulators.
+  Before, they read the wall clock while their timers ran on `TimeService`. The deterministic-alarm
+  model reads the clock through the `SystemHandle` backend. The SDK's own `TimeProvider` is left on the
+  system clock on purpose: 2.0.3 uses it for request deadlines (`RequestManager`) and session
+  admission, and tests move `TimeService` forward by whole timer periods, which would expire pending
+  Publish requests. The AlarmCondition, Reference and SimpleEvents samples keep their wall-clock
+  `System.Threading.Timer` loops unchanged.
+
 Validation results (Windows, .NET SDK 10.0.404):
 
 - Release and Debug solution builds: zero warnings and errors.
