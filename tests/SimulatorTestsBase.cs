@@ -33,6 +33,13 @@ public abstract class SimulatorTestsBase
     protected IReadOnlyCollection<IPluginNodes> PluginNodes => _simulator.PluginNodes;
     protected PlcServer PlcServer => _simulator.Server;
 
+    /// <summary>Called before each read of the mocked time.</summary>
+    protected Action ClockRead
+    {
+        get => _simulator.ClockRead;
+        set => _simulator.ClockRead = value;
+    }
+
     protected TimeSpan MinimumSubscriptionLifetime => TimeSpan.FromMilliseconds(
         _simulator.ClientConfiguration.ClientConfiguration.MinSubscriptionLifetime);
 

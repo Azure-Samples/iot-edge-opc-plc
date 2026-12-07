@@ -327,6 +327,12 @@ The option `--dalm=<file>` enables deterministic testing of Alarms and Condition
 
 More information about this feature can be found [here](deterministic-alarms.md).
 
+## Reference cases
+
+The option `--referencecases` adds `HasMissingTarget`, `HasOrganizesCycle`, and `HasDuplicateBrowseNames` under **Objects > ReferenceCases**, in the namespace `http://microsoft.com/Opc/OpcPlc/`. It is disabled by default.
+
+The nodes have fixed identifiers, metadata, and read-only values. `HasMissingTarget` contains a reference to a missing node; direct requests for that node return `BadNodeIdUnknown`. The other folders contain an `Organizes` cycle and two objects with the same BrowseName.
+
 ## Heartbeats
 
 The option `--hb` (or `--heartbeats`) adds client-managed heartbeat values to the OPC UA address space. The feature is disabled by default.
@@ -370,6 +376,19 @@ The pump objects (`Pump1`, `Pump2`) are located under the DI `DeviceSet` folder,
 
 
 A timer fires once per second and updates the simulated variables under `SystemRequirements` with new random values, and each pump raises a custom `PumpEventType` event — carrying the current `PumpId`, `FlowRate` and `Pressure` — sourced from the pump's `Events` folder. OPC UA clients can subscribe to the pump's `Events` folder to receive these events.
+
+## Aggregation
+
+The option `--aggregation` adds three in-memory subsystems under **Objects > Aggregation**, in the namespace `http://microsoft.com/Opc/OpcPlc/Aggregation`. It is disabled by default.
+
+`Temperature` and `Pressure` vary once per second, and `Running` toggles. `StaticValue` changes only through client writes.
+
+- `Sources` contains each subsystem's `ConnectionStatus` and `Data`. The nodes under `Data` use the namespace `http://microsoft.com/Opc/OpcPlc/Aggregation/Subsystem<N>`.
+- `MergedData` exposes the available devices. An incomplete Browse reports `UncertainNotAllNodesAvailable` on its final page.
+- `SetAvailability` takes three Boolean arguments, one per subsystem, and applies them atomically. `true` makes a subsystem available.
+- `Reset` restores availability for all subsystems without resetting their values.
+
+During outages, source Values retain their last-good data and source timestamps with `UncertainNoCommunicationLastUsableValue`. Metadata remains available. Availability changes preserve NodeIds and do not generate model-change events.
 
 ## WoT-Con (OPC 10100-1)
 
@@ -943,6 +962,8 @@ Options:
       --wotcon               add WoT-Con (Web of Things Connectivity) companion
                                spec to address space.
                                Default: False
+      --aggregation          add aggregation simulation to address space.
+                               Default: False
       --dalm, --deterministicalarms=VALUE
                              add deterministic alarm simulation to address
                                space.
@@ -1037,6 +1058,8 @@ Options:
                                Default: False
       --pu, --pumps          add pump simulation (2 pumps based on the OPC UA
                                Pumps companion spec) to address space.
+                               Default: False
+      --referencecases       add static reference cases to address space.
                                Default: False
       --sn, --slownodes=VALUE
                              number of slow nodes.
