@@ -217,6 +217,12 @@ The option `--dalm=<file>` enables deterministic testing of Alarms and Condition
 
 More information about this feature can be found [here](deterministic-alarms.md).
 
+## Reference cases
+
+The option `--referencecases` adds `HasMissingTarget`, `HasOrganizesCycle`, and `HasDuplicateBrowseNames` under **Objects > ReferenceCases**, in the namespace `http://microsoft.com/Opc/OpcPlc/`. It is disabled by default.
+
+The nodes have fixed identifiers, metadata, and read-only values. `HasMissingTarget` contains a reference to a missing node; direct requests for that node return `BadNodeIdUnknown`. The other folders contain an `Organizes` cycle and two objects with the same BrowseName.
+
 ## Heartbeats
 
 The option `--hb` (or `--heartbeats`) adds client-managed heartbeat values to the OPC UA address space. The feature is disabled by default.
@@ -886,6 +892,8 @@ Options:
                                Default: False
       --pu, --pumps          add pump simulation (2 pumps based on the OPC UA
                                Pumps companion spec) to address space.
+                               Default: False
+      --referencecases       add static reference cases to address space.
                                Default: False
       --sn, --slownodes=VALUE
                              number of slow nodes.
