@@ -84,11 +84,14 @@ Validation results (Windows, .NET SDK 10.0.404):
 
 - Release and Debug solution builds: zero warnings and errors.
 - `dotnet test tests\opc-plc-tests.csproj -c Release --no-build --no-restore --blame-hang-timeout 10m`:
-  **1,229 passed, 0 failed, 2 skipped** after merging `preview` (1,204 before the merge; the skips are
-  the existing pending-key layout cases). Before the `AnonymousAccess` setting, 112 failed (105 with
-  `BadUserAccessDenied`).
+  **1,230 passed, 0 failed, 2 skipped** with the architecture alignment above, on a clean
+  `--no-incremental` build (1,229 before the new WoT-Con upload model-change test; 1,204 before
+  merging `preview`; the skips are the existing pending-key layout cases). Before the
+  `AnonymousAccess` setting, 112 failed (105 with `BadUserAccessDenied`).
 - Debug, historian, WoT-Con, Boiler2, simulator nodes, deterministic alarms, reference model,
-  namespace metadata, user authentication and server event tests: **421 passed, 0 failed**.
+  namespace metadata, user authentication and server event tests: **421 passed, 0 failed**. After
+  the architecture alignment, the Debug WoT-Con, deterministic alarm, alarm model, server lifecycle,
+  server event and readiness tests: **169 passed, 0 failed**.
 - `tools\scripts\test-package.ps1` standalone consumer against the locally built package:
   **8 passed**.
 
