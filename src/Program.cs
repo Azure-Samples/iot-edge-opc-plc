@@ -1,17 +1,19 @@
 namespace OpcPlc;
 
+using System.Threading.Tasks;
+
 public static class Program
 {
     public static OpcPlcServer OpcPlcServer { get; private set; }
 
     /// <summary>
-    /// Synchronous main method of the app.
+    /// Entry point of the app.
     /// </summary>
-    public static void Main(string[] args)
+    public static async Task Main(string[] args)
     {
         OpcPlcServer = new OpcPlcServer();
 
         // Start OPC UA server.
-        OpcPlcServer.StartAsync(args).Wait();
+        await OpcPlcServer.StartAsync(args).ConfigureAwait(false);
     }
 }

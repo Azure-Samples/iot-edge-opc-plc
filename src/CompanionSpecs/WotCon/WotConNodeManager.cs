@@ -132,18 +132,31 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Only stops the simulation; the SDK runs <see cref="DisposeAsyncCore"/> once admitted operations have drained,
+    /// so this method never blocks on an operation that holds a WoT-Con gate.
+    /// </remarks>
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
             Interlocked.Exchange(ref _stopping, 1);
             Interlocked.Exchange(ref _simulationTimer, null)?.Dispose();
-            _mutationGate.Wait();
-            _simulationGate.Wait();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    /// <inheritdoc/>
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        await _mutationGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            await _simulationGate.WaitAsync().ConfigureAwait(false);
             try
             {
                 CloseAllAssetFiles();
-                base.Dispose(disposing);
                 _assets.Clear();
                 _filesByNodeId.Clear();
                 _optionalMethodRemap.Clear();
@@ -151,12 +164,14 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             finally
             {
                 _simulationGate.Release();
-                _mutationGate.Release();
             }
-            return;
+        }
+        finally
+        {
+            _mutationGate.Release();
         }
 
-        base.Dispose(disposing);
+        await base.DisposeAsyncCore().ConfigureAwait(false);
     }
 
     public override async ValueTask DeleteAddressSpaceAsync(CancellationToken cancellationToken = default)
@@ -597,7 +612,9 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             // the per-asset WoTFile and its FileType children.
             if (!_assets.TryAdd(assetName, asset))
             {
-                await DeleteNodeAsync(SystemContext, asset.AssetId, cancellationToken).ConfigureAwait(false);
+                // The asset was never announced, so its rollback must not report a deletion.
+                await DeleteNodeAsync(SystemContext, asset.AssetId, emitModelChange: false, cancellationToken)
+                    .ConfigureAwait(false);
                 _logger?.LogInformation("[WotCon] CreateAsset rejected: AssetName '{AssetName}' created concurrently by another caller", assetName);
                 return (ServiceResult.Create(StatusCodes.BadBrowseNameDuplicated,
                     "An asset named '{0}' already exists", assetName), NodeId.Null);
@@ -618,7 +635,8 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
                 "[WotCon] Created WoT asset '{AssetName}' with AssetId {AssetId} and WoTFile {FileId}{EndpointSuffix}",
                 assetName, asset.AssetId, asset.FileNodeId,
                 string.IsNullOrWhiteSpace(endpoint) ? string.Empty : $" (endpoint={endpoint})");
-            ReportAssetModelChange(context, asset.AssetId, ModelChangeStructureVerbMask.NodeAdded);
+            ModelChangeAggregator.RecordNodeAdded(asset.AssetId, ObjectTypeIds.BaseObjectType);
+            EmitModelChange(context);
             return (ServiceResult.Good, asset.AssetId);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -741,10 +759,6 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             }
 
             _logger?.LogInformation("[WotCon] Deleted WoT asset '{AssetName}' AssetId={AssetId}", assetName, assetId);
-            if (deleted)
-            {
-                ReportAssetModelChange(context, assetId, ModelChangeStructureVerbMask.NodeDeleted);
-            }
 
             return ServiceResult.Good;
         }
@@ -759,35 +773,32 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
         }
     }
 
-    private void ReportAssetModelChange(
-        ISystemContext context,
-        NodeId assetId,
-        ModelChangeStructureVerbMask verb)
+    /// <summary>
+    /// Reports one change for a TD generation swap instead of one per materialized node. Only assets carry a
+    /// NodeVersion, so the change is described on the asset (Part 5 §9.32.2).
+    /// </summary>
+    private void ReportAssetContentChanged(ISystemContext context, NodeId assetId, bool removed, bool added)
     {
-        var modelChangeEvent = new GeneralModelChangeEventState(null);
-        modelChangeEvent.Initialize(
-            context,
-            source: null,
-            EventSeverity.Low,
-            new Opc.Ua.LocalizedText("WoT asset address space changed."));
-        modelChangeEvent.SetChildValue(context, BrowseNames.SourceNode, ObjectIds.Server, copy: false);
-        modelChangeEvent.SetChildValue(context, BrowseNames.SourceName, "Server", copy: false);
-        modelChangeEvent.SetChildValue(
-            context,
-            BrowseNames.Changes,
-            Variant.FromStructure(new ModelChangeStructureDataType[]
-            {
-                new()
-                {
-                    Affected = assetId,
-                    AffectedType = ObjectTypeIds.BaseObjectType,
-                    Verb = (byte)verb,
-                },
-            }.ToArrayOf()),
-            copy: false);
+        var verb = (removed ? ModelChangeStructureVerbMask.ReferenceDeleted : 0)
+            | (added ? ModelChangeStructureVerbMask.ReferenceAdded : 0);
+        if (verb == 0)
+        {
+            return;
+        }
 
-        Server.ReportEvent(modelChangeEvent);
+        ModelChangeAggregator.Add(new ModelChangeStructureDataType
+        {
+            Affected = assetId,
+            AffectedType = ObjectTypeIds.BaseObjectType,
+            Verb = (byte)verb,
+        });
+        EmitModelChange(context);
     }
+
+    private static bool HasMaterializedContent(WotAsset asset) =>
+        asset.MaterializedPropertyNodeIds.Count > 0
+        || asset.MaterializedActionNodeIds.Count > 0
+        || !asset.AssetEndpointNodeId.IsNull;
 
     /// <summary>
     /// Creates an OPC UA asset node with properties from the Thing Description, plus a
@@ -839,6 +850,10 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             // WoT-Con CloseAndUpdate extension. The instance and its method NodeIds are unique
             // per asset so concurrent uploads do not collide.
             CreateAssetFileNode(context, assetNode, asset);
+
+            // Part 5 §9.32.2: only nodes with a NodeVersion raise model-change events. This lets the SDK report
+            // asset creation and deletion (DeleteNodeAsync emits automatically) and bump the version on changes.
+            EnableModelChangeTrackingFor(assetNode);
 
             // Add the asset to the server's address space. TD-driven Variables are materialized
             // later when the client uploads the Thing Description via CloseAndUpdate — see
@@ -1424,6 +1439,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
                     unchanged = JsonElement.DeepEquals(previousDocument.RootElement, uploadedDocument.RootElement);
                 }
 
+                bool hadContent = HasMaterializedContent(asset);
                 try
                 {
                     if (!unchanged)
@@ -1438,6 +1454,8 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
 
                         await MaterializeAssetActionsAsync(SystemContext, asset, parsed, cancellationToken)
                             .ConfigureAwait(false);
+                        ReportAssetContentChanged(
+                            SystemContext, asset.AssetId, removed: hadContent, added: HasMaterializedContent(asset));
                     }
                 }
                 catch (Exception ex)
@@ -1446,7 +1464,8 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
                     // address space. Fail closed: leave the asset empty so the next upload always rebuilds.
                     _logger?.LogError(ex,
                         "[WotCon] {Asset}.CloseAndUpdate materialization failed; clearing asset content", asset.Name);
-                    await ClearAssetContentAsync(asset, fileNode, cancellationToken).ConfigureAwait(false);
+                    bool cleared = await ClearAssetContentAsync(asset, fileNode, cancellationToken).ConfigureAwait(false);
+                    ReportAssetContentChanged(SystemContext, asset.AssetId, removed: hadContent || cleared, added: false);
                     return ServiceResult.Create(StatusCodes.BadInternalError, "{0}", "Failed to materialize Thing Description.");
                 }
 
@@ -1523,28 +1542,30 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
 
     /// <summary>
     /// Removes all TD-derived nodes and the stored TD, leaving the asset as if no TD had been uploaded.
-    /// Caller must hold <see cref="WotAsset.LifecycleGate"/>.
+    /// Caller must hold <see cref="WotAsset.LifecycleGate"/>. Returns whether any TD-derived node was removed.
     /// </summary>
-    private async ValueTask ClearAssetContentAsync(
+    private async ValueTask<bool> ClearAssetContentAsync(
         WotAsset asset, FileState fileNode, CancellationToken cancellationToken)
     {
+        bool removed = HasMaterializedContent(asset);
         foreach (var nodeId in asset.MaterializedPropertyNodeIds.Values)
         {
-            await DeleteNodeAsync(SystemContext, nodeId, cancellationToken).ConfigureAwait(false);
+            await DeleteNodeAsync(SystemContext, nodeId, emitModelChange: false, cancellationToken).ConfigureAwait(false);
         }
 
         asset.MaterializedPropertyNodeIds.Clear();
 
         foreach (var nodeId in asset.MaterializedActionNodeIds.Values)
         {
-            await DeleteNodeAsync(SystemContext, nodeId, cancellationToken).ConfigureAwait(false);
+            await DeleteNodeAsync(SystemContext, nodeId, emitModelChange: false, cancellationToken).ConfigureAwait(false);
         }
 
         asset.MaterializedActionNodeIds.Clear();
 
         if (!asset.AssetEndpointNodeId.IsNull)
         {
-            await DeleteNodeAsync(SystemContext, asset.AssetEndpointNodeId, cancellationToken).ConfigureAwait(false);
+            await DeleteNodeAsync(SystemContext, asset.AssetEndpointNodeId, emitModelChange: false, cancellationToken)
+                .ConfigureAwait(false);
             asset.AssetEndpointNodeId = NodeId.Null;
         }
 
@@ -1561,6 +1582,8 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
                 fileNode.LastModifiedTime.Value = DateTime.UtcNow;
             }
         }
+
+        return removed;
     }
 
     /// <summary>
@@ -1583,7 +1606,8 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
 
         if (!asset.AssetEndpointNodeId.IsNull)
         {
-            await DeleteNodeAsync(SystemContext, asset.AssetEndpointNodeId, cancellationToken).ConfigureAwait(false);
+            await DeleteNodeAsync(SystemContext, asset.AssetEndpointNodeId, emitModelChange: false, cancellationToken)
+                .ConfigureAwait(false);
             asset.AssetEndpointNodeId = NodeId.Null;
         }
 
@@ -1635,7 +1659,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
         // node from PredefinedNodes and tears down the HasComponent references on both ends.
         foreach (var staleId in asset.MaterializedPropertyNodeIds.Values)
         {
-            await DeleteNodeAsync(SystemContext, staleId, cancellationToken).ConfigureAwait(false);
+            await DeleteNodeAsync(SystemContext, staleId, emitModelChange: false, cancellationToken).ConfigureAwait(false);
         }
 
         asset.MaterializedPropertyNodeIds.Clear();
@@ -1738,7 +1762,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
 
         foreach (var staleId in asset.MaterializedActionNodeIds.Values)
         {
-            await DeleteNodeAsync(SystemContext, staleId, cancellationToken).ConfigureAwait(false);
+            await DeleteNodeAsync(SystemContext, staleId, emitModelChange: false, cancellationToken).ConfigureAwait(false);
         }
 
         asset.MaterializedActionNodeIds.Clear();

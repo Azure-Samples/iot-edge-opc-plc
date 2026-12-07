@@ -791,7 +791,7 @@ public class WotConMigrationTests
             }
             finally
             {
-                Manager.Dispose();
+                await Manager.DisposeAsync().ConfigureAwait(false);
             }
         }
     }
