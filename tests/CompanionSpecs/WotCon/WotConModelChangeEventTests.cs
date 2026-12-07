@@ -110,7 +110,8 @@ public class WotConModelChangeEventTests : SubscriptionTestsBase
         await UploadThingDescriptionAsync(fileId, "first", "second").ConfigureAwait(false);
         await UploadThingDescriptionAsync(fileId, "third").ConfigureAwait(false);
 
-        var verbs = ReceiveAtMostEvents(3)
+        // ReceiveEvents asserts the exact total, so a duplicate emission fails the test.
+        var verbs = ReceiveEvents(3)
             .Cast<EventFieldList>()
             .Select(EventFieldListToDictionary)
             .Select(fields => GetChanges(fields).Should().ContainSingle().Subject)

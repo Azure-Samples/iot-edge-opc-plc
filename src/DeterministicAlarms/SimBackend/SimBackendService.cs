@@ -11,6 +11,11 @@ public class SimBackendService
     private readonly TimeService _timeService;
     public Dictionary<string, SimSourceNodeBackend> SourceNodes = new Dictionary<string, SimSourceNodeBackend>();
 
+    public SimBackendService()
+        : this(new TimeService())
+    {
+    }
+
     public SimBackendService(TimeService timeService)
     {
         _timeService = timeService ?? throw new ArgumentNullException(nameof(timeService));
