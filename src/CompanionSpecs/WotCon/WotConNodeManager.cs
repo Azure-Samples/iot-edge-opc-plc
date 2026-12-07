@@ -843,7 +843,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             // Add the asset to the server's address space. TD-driven Variables are materialized
             // later when the client uploads the Thing Description via CloseAndUpdate — see
             // MaterializeAssetProperties + OnPerAssetFileCloseAndUpdate.
-            await AddPredefinedNodeAsync(context, assetNode, cancellationToken).ConfigureAwait(false);
+            await AddPredefinedNodeAsync(context, assetNode, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
 
             // Forward Organizes ref on the management object (already loaded from NodeSet).
             // Pair to the inverse added on the asset above; together they make the asset
@@ -1607,7 +1607,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
         endpointProp.Timestamp = DateTime.UtcNow;
 
         assetNode.AddChild(endpointProp);
-        await AddPredefinedNodeAsync(context, endpointProp, cancellationToken).ConfigureAwait(false);
+        await AddPredefinedNodeAsync(context, endpointProp, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
         asset.AssetEndpointNodeId = endpointProp.NodeId;
     }
 
@@ -1679,7 +1679,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             }
 
             assetNode.AddChild(propertyNode);
-            await AddPredefinedNodeAsync(context, propertyNode, cancellationToken).ConfigureAwait(false);
+            await AddPredefinedNodeAsync(context, propertyNode, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
             asset.MaterializedPropertyNodeIds[property.Name] = propertyNode.NodeId;
         }
 
@@ -1775,7 +1775,7 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             }
 
             assetNode.AddChild(methodNode);
-            await AddPredefinedNodeAsync(context, methodNode, cancellationToken).ConfigureAwait(false);
+            await AddPredefinedNodeAsync(context, methodNode, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
             asset.MaterializedActionNodeIds[action.Name] = methodNode.NodeId;
         }
 

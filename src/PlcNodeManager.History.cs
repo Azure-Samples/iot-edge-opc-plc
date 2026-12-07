@@ -137,8 +137,8 @@ public partial class PlcNodeManager
         {
             cancellationToken.ThrowIfCancellationRequested();
             HistoryReadValueId request = nodesToRead[handle.Index];
-            using var cursor = context.OperationContext.Session.ContinuationPoints
-                .RestoreHistory(request.ContinuationPoint) as IHistoryContinuation;
+            using var cursor = context.OperationContext
+                .RestoreHistoryContinuationPoint(request.ContinuationPoint) as IHistoryContinuation;
             errors[handle.Index] = cursor != null && cursor.NodeId == request.NodeId
                 ? ServiceResult.Good
                 : StatusCodes.BadContinuationPointInvalid;
@@ -173,8 +173,8 @@ public partial class PlcNodeManager
         HistoryCursor cursor;
         if (!request.ContinuationPoint.IsEmpty)
         {
-            cursor = context.OperationContext.Session.ContinuationPoints
-                .RestoreHistory(request.ContinuationPoint) as HistoryCursor;
+            cursor = context.OperationContext
+                .RestoreHistoryContinuationPoint(request.ContinuationPoint) as HistoryCursor;
             if (cursor == null)
             {
                 return StatusCodes.BadContinuationPointInvalid;
@@ -204,7 +204,7 @@ public partial class PlcNodeManager
         result.StatusCode = values.Count == 0 ? StatusCodes.GoodNoData : StatusCodes.Good;
         if (cursor.HasMore)
         {
-            context.OperationContext.Session.ContinuationPoints.SaveHistory(cursor);
+            context.OperationContext.SaveHistoryContinuationPoint(cursor);
             result.ContinuationPoint = ByteString.From(cursor.Id.ToByteArray());
         }
         else

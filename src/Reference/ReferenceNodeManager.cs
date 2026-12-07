@@ -145,7 +145,7 @@ namespace OpcPlc.Reference
             FolderState root = CreateAddressSpaceNodes(externalReferences);
             cancellationToken.ThrowIfCancellationRequested();
             await AddRootNotifierAsync(root, cancellationToken).ConfigureAwait(false);
-            await AddPredefinedNodeAsync(SystemContext, root, cancellationToken).ConfigureAwait(false);
+            await AddPredefinedNodeAsync(SystemContext, root, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
             lock (_simulationLock)
             {
                 cancellationToken.ThrowIfCancellationRequested();

@@ -296,7 +296,7 @@ public partial class DeterministicAlarmsNodeManager : AsyncCustomNodeManager
 
             await AddRootNotifierAsync(simFolderState, cancellationToken).ConfigureAwait(false);
             references.Add(new NodeStateReference(ReferenceTypeIds.HasNotifier, false, simFolderState.NodeId));
-            await AddPredefinedNodeAsync(SystemContext, simFolderState, cancellationToken).ConfigureAwait(false);
+            await AddPredefinedNodeAsync(SystemContext, simFolderState, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
         }
 
         cancellationToken.ThrowIfCancellationRequested();

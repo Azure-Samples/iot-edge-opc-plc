@@ -1,6 +1,6 @@
 # OPC UA 2.0 migration
 
-Status as of **2026-11-11**: OPC PLC uses exact **2.0.2** SDK packages.
+Status as of **2026-12-07**: OPC PLC uses exact **2.0.3** SDK packages.
 Debug and Release builds use the same public SDK packages, including the model generator.
 The PLC's Debug configuration and debugger image remain available, but SDK binaries are Release-built.
 Test clients now use native runtime type loading and managed
@@ -10,6 +10,49 @@ Debug configuration described here. Recorded main-integration Release and
 Debug suites each passed **908 tests, 0 failed, 0 skipped**; the earlier 903-test results predate main
 integration. A hosted run passed Linux build/tests and image validation for the published
 head. Review fixes described below are local follow-up changes, not covered by that hosted run.
+
+### Official SDK 2.0.3 adoption
+
+All seven central SDK pins and the standalone sample client use stable `2.0.3`, following the
+[upstream 2.0.3 migration guidance](https://github.com/OPCFoundation/UA-.NETStandard/tree/release/2.0/docs/migrate/2.0.3)
+and the [2.0.3 release notes](https://github.com/OPCFoundation/UA-.NETStandard/releases/tag/2.0.3).
+
+- **Synchronous node-manager API (`UA0031`):** no changes needed. Every OPC PLC manager already
+  derives from `AsyncCustomNodeManager` and is registered through `IAsyncNodeManagerFactory`, and
+  none uses `CustomNodeManager2`, `INodeManager*`, `INodeManagerFactory`, `AddSyncNodeManager`,
+  `IMasterNodeManager.NodeManagers` or the SDK factories that became async-only. Namespace indexes
+  are unchanged because all factories were already asynchronous. The SDK reports `UA0031` through
+  `[Obsolete]`, so the warning-free build verifies this.
+- **Predefined-node registration:** calls to the obsolete
+  `AddPredefinedNodeAsync(context, node, ct)` pass `PredefinedNodeRegistration.TopLevel`, which is
+  what the obsolete overload did. A test override moved to the registration overload, which the
+  SDK also calls for every child node.
+- **History continuation points:** historian raw and event reads use
+  `OperationContext.RestoreHistoryContinuationPoint` / `SaveHistoryContinuationPoint` instead of the
+  context-free `ISessionContinuationPoints.RestoreHistory` / `SaveHistory`, so points are bound to
+  their HistoryRead request.
+- **Anonymous access (behavior preserved):** hosted 2.0.3 servers make anonymous sessions read-only
+  unless configured otherwise. OPC PLC sets `OpcUaServerOptions.AnonymousAccess = Unrestricted`
+  in `PlcServerHost`, so anonymous clients can still write and call methods; `--daa` still
+  disables anonymous authentication. Without it, 105 existing tests failed with
+  `BadUserAccessDenied`.
+- 2.0.3 also adds per-client resource limits, fail-closed permission checks and classic
+  subscriptions on the V2 engine. No other OPC PLC change was needed for them; the full suite
+  passes with the defaults.
+- Restore: the configured package proxy did not yet list 2.0.3 (released 2026-12-04), so local
+  restores used a session-only config with `https://www.nuget.org/api/v2/` as the package source
+  and the proxy as `auditSources`. Auditing stayed enabled and no persistent feed settings changed.
+
+Validation results (Windows, .NET SDK 10.0.404):
+
+- Release and Debug solution builds: zero warnings and errors.
+- `dotnet test tests\opc-plc-tests.csproj -c Release --no-build --no-restore --blame-hang-timeout 10m`:
+  **1,204 passed, 0 failed, 2 skipped** (the existing pending-key layout skips). Before the
+  `AnonymousAccess` setting, 112 failed (105 with `BadUserAccessDenied`).
+- Debug, historian, WoT-Con, Boiler2, simulator nodes, deterministic alarms, reference model,
+  namespace metadata, user authentication and server event tests: **421 passed, 0 failed**.
+- `tools\scripts\test-package.ps1` standalone consumer against the locally built package:
+  **8 passed**.
 
 ### Official SDK 2.0.2 adoption
 
