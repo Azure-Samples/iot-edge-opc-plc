@@ -42,7 +42,11 @@ internal sealed class PlcServerHost : IOpcUaServerFactory, IServerStartupTask, I
         builder.Services.AddSingleton(loggerFactory);
         builder.Services.AddSingleton(telemetry);
         builder.Services.AddSingleton<IHostLifetime, EmbeddedHostLifetime>();
-        builder.Services.AddOpcUa().AddServer(_ => { }).AddDefaultIdentityAuthenticators(options =>
+        // Anonymous clients (when enabled) may write and call methods, as before SDK 2.0.3; whether anonymous
+        // access is allowed at all is controlled by --daa.
+        builder.Services.AddOpcUa()
+            .AddServer(options => options.AnonymousAccess = AnonymousAccess.Unrestricted)
+            .AddDefaultIdentityAuthenticators(options =>
         {
             options.EnableAnonymous = false;
             options.EnableUserNamePassword = false;

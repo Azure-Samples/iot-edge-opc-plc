@@ -87,7 +87,7 @@ public partial class PlcNodeManager : AsyncCustomNodeManager
             throw;
         }
 
-        await AddPredefinedNodeAsync(SystemContext, root, cancellationToken).ConfigureAwait(false);
+        await AddPredefinedNodeAsync(SystemContext, root, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -326,7 +326,7 @@ public partial class PlcNodeManager : AsyncCustomNodeManager
         foreach (NodeState node in nodes)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await AddPredefinedNodeAsync(SystemContext, node, cancellationToken).ConfigureAwait(false);
+            await AddPredefinedNodeAsync(SystemContext, node, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
         }
 
         await AddReverseReferencesAsync(_externalReferences, cancellationToken).ConfigureAwait(false);

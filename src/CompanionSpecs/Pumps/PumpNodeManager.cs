@@ -58,7 +58,7 @@ public sealed class PumpNodeManager : AsyncCustomNodeManager
     {
         cancellationToken.ThrowIfCancellationRequested();
         var predefinedNodes = new NodeStateCollection();
-        NamespaceMetadataImport.Import(ReadNodeSet(), context, predefinedNodes);
+        ReadNodeSet().Import(context, predefinedNodes);
 
         cancellationToken.ThrowIfCancellationRequested();
         return ValueTask.FromResult(predefinedNodes);

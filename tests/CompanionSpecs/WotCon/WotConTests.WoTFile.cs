@@ -80,7 +80,8 @@ public partial class WotConTests
         DateTimeUtc initial = await ReadFilePropertyAsync<DateTimeUtc>(fileId, BrowseNames.LastModifiedTime)
             .ConfigureAwait(false);
 
-        await Task.Delay(20).ConfigureAwait(false);
+        // LastModifiedTime follows the simulation clock; advance it so a modification is observable.
+        FireTimersWithPeriod(TimeSpan.FromSeconds(1), numberOfTimes: 1);
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
         (await ReadFilePropertyAsync<DateTimeUtc>(fileId, BrowseNames.LastModifiedTime).ConfigureAwait(false))
             .Should().Be(initial, "identical bytes are not a modification");

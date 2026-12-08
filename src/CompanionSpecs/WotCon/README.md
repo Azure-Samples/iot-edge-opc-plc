@@ -121,6 +121,7 @@ WoTAssetConnectionManagement   (ns=WotCon;i=31)   <-- standard instance, browsea
   │                   └─ HasProperty → License   ("MIT", SPDX)
   └─ Organizes    → <asset> : BaseObjectType     (runtime NodeId, per CreateAsset)
                          ├─ HasInterface     → IWoTAssetType             (ns=WotCon;i=42)         [§6.3.8]
+                         ├─ HasProperty      → NodeVersion (model-change tracking, OPC 10000-5 §9.32.2)
                          ├─ HasComponent     → WoTFile : WoTAssetFileType (runtime, per-asset)    [§6.3.10]
                          │                       ├─ HasProperty  → Size, Writable, UserWritable,
                          │                       │                 OpenCount, MimeType,
@@ -194,6 +195,12 @@ work.
   Rejected uploads do not replace the stored TD. If materialization itself fails
   partway (`Bad_InternalError`), the asset is cleared (no TD nodes, empty stored TD)
   so the next upload always rebuilds from scratch.
+- **Model-change events come from the SDK.** Each asset carries a `NodeVersion`, so the
+  `AsyncCustomNodeManager` model-change tracking raises a `GeneralModelChangeEvent` from
+  `Server`. It reports `NodeAdded` on `CreateAsset` / `CreateAssetForEndpoint` and `NodeDeleted`
+  on `DeleteAsset`, and bumps the asset's `NodeVersion` each time. A `CloseAndUpdate` that changes
+  the materialized nodes raises one `ReferenceAdded` / `ReferenceDeleted` change on the asset, not
+  one event per replaced node. An unchanged TD raises none.
 - **Strict duplicate-name policy on `CreateAsset`.** Per §6.3.2, the second
   call with the same `AssetName` returns `Bad_BrowseNameDuplicated`
   (`0x806B0000`). Clients that want re-create semantics call `DeleteAsset`

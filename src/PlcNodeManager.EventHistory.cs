@@ -142,8 +142,8 @@ public partial class PlcNodeManager
         EventHistoryCursor cursor;
         if (!request.ContinuationPoint.IsEmpty)
         {
-            cursor = context.OperationContext.Session.ContinuationPoints
-                .RestoreHistory(request.ContinuationPoint) as EventHistoryCursor;
+            cursor = context.OperationContext
+                .RestoreHistoryContinuationPoint(request.ContinuationPoint) as EventHistoryCursor;
             if (cursor == null)
             {
                 return StatusCodes.BadContinuationPointInvalid;
@@ -193,7 +193,7 @@ public partial class PlcNodeManager
         result.StatusCode = page.Count == 0 ? StatusCodes.GoodNoData : StatusCodes.Good;
         if (cursor.HasMore)
         {
-            context.OperationContext.Session.ContinuationPoints.SaveHistory(cursor);
+            context.OperationContext.SaveHistoryContinuationPoint(cursor);
             result.ContinuationPoint = ByteString.From(cursor.Id.ToByteArray());
         }
         else

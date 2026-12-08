@@ -8,7 +8,7 @@ using System;
 
 /// <summary>
 /// Generates simulated values for materialized WoT-Con property variables: a seed at
-/// materialization time (<see cref="Generate(NodeId, int)"/>) and a per-tick successor
+/// materialization time (<see cref="Generate(NodeId, int, DateTime)"/>) and a per-tick successor
 /// (<see cref="Advance(NodeId, int, long, DateTime)"/>) that drives the value drift OPC UA
 /// subscriptions observe.
 /// </summary>
@@ -69,15 +69,8 @@ internal static class WotMockValueGenerator
     /// Scalar ranks return a single typed value; <see cref="ValueRanks.OneDimension"/> returns
     /// a small typed array. Unknown types fall back to an empty string / empty <c>string[]</c>.
     /// </summary>
-    public static Variant Generate(NodeId dataTypeId, int valueRank)
-        => Advance(dataTypeId, valueRank, SeedTick, DateTime.UtcNow);
-
-    /// <summary>
-    /// Convenience overload kept for callers that don't track <see cref="ValueRanks"/>;
-    /// always returns a scalar seed.
-    /// </summary>
-    public static Variant Generate(NodeId dataTypeId)
-        => AdvanceScalar(dataTypeId, SeedTick, DateTime.UtcNow);
+    public static Variant Generate(NodeId dataTypeId, int valueRank, DateTime utcNow)
+        => Advance(dataTypeId, valueRank, SeedTick, utcNow);
 
     /// <summary>
     /// Returns the value a property of the given type holds at <paramref name="tick"/>:

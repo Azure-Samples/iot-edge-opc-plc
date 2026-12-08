@@ -95,7 +95,7 @@ public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, I
                 SuperTypeId = ObjectTypeIds.BaseObjectType,
                 OnCreateBrowser = CreateSourceBrowser,
             };
-            await AddPredefinedNodeAsync(SystemContext, deviceType, cancellationToken).ConfigureAwait(false);
+            await AddPredefinedNodeAsync(SystemContext, deviceType, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
             var device = new BaseObjectState(data) {
                 NodeId = new NodeId("Device", subsystem.NamespaceIndex),
                 BrowseName = new QualifiedName("Device", subsystem.NamespaceIndex),
@@ -142,7 +142,7 @@ public sealed class AggregationSimulationNodeManager : AsyncCustomNodeManager, I
         setAvailability.InputArguments.NodeId = new NodeId("SetAvailability.InputArguments", NamespaceIndex);
         setAvailability.OnCallMethod = SetAvailability;
         CreateMethod(root, "Reset").OnCallMethod = Reset;
-        await AddPredefinedNodeAsync(SystemContext, root, cancellationToken).ConfigureAwait(false);
+        await AddPredefinedNodeAsync(SystemContext, root, PredefinedNodeRegistration.TopLevel, cancellationToken).ConfigureAwait(false);
 
         foreach (Subsystem subsystem in _subsystems)
         {

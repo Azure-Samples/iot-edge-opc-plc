@@ -264,18 +264,17 @@ public partial class PlcServer : ReverseConnectServer
         ITransportListener Listener,
         ICertificateValidatorEx CertificateValidator);
 
-    protected override void Dispose(bool disposing)
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Both the synchronous and asynchronous dispose paths of <see cref="StandardServer"/> run this method;
+    /// <c>Dispose(bool)</c> is not called by <c>DisposeAsync</c>.
+    /// </remarks>
+    protected override async ValueTask DisposeAsyncCore()
     {
-        if (disposing)
-        {
-            _periodicLoggingTimer.Dispose();
-            DisposeDeferredListenersAsync().AsTask().GetAwaiter().GetResult();
-        }
-        base.Dispose(disposing);
-        if (disposing)
-        {
-            _pendingCertificateKeys?.Dispose();
-        }
+        _periodicLoggingTimer.Dispose();
+        await DisposeDeferredListenersAsync().ConfigureAwait(false);
+        await base.DisposeAsyncCore().ConfigureAwait(false);
+        _pendingCertificateKeys?.Dispose();
     }
 
     /// <summary>
@@ -1016,7 +1015,7 @@ public partial class PlcServer : ReverseConnectServer
 
         if (Config.RunInChaosMode)
         {
-            Chaos = false;
+            await StopChaosAsync().ConfigureAwait(false);
             LogChaosModeStopped();
         }
     }
@@ -1025,6 +1024,9 @@ public partial class PlcServer : ReverseConnectServer
     /// Run in chaos mode and randomly delete sessions, subscriptions
     /// inject errors and so on.
     /// </summary>
+    /// <remarks>
+    /// Setting <c>false</c> blocks until the chaos loop ends; the server itself stops it asynchronously.
+    /// </remarks>
     public bool Chaos
     {
         get
@@ -1041,15 +1043,26 @@ public partial class PlcServer : ReverseConnectServer
                     _chaosMode = ChaosAsync(_chaosCts.Token);
                 }
             }
-            else if (_chaosMode != null)
+            else
             {
-                _chaosCts.Cancel();
-                _chaosMode.GetAwaiter().GetResult();
-                _chaosCts.Dispose();
-                _chaosMode = null;
-                _chaosCts = null;
+                StopChaosAsync().GetAwaiter().GetResult();
             }
         }
+    }
+
+    private async Task StopChaosAsync()
+    {
+        Task chaosMode = _chaosMode;
+        if (chaosMode == null)
+        {
+            return;
+        }
+
+        _chaosCts.Cancel();
+        await chaosMode.ConfigureAwait(false);
+        _chaosCts.Dispose();
+        _chaosMode = null;
+        _chaosCts = null;
     }
 
     /// <summary>

@@ -43,18 +43,19 @@ public class DeterministicAlarmsTests2 : SubscriptionTestsBase
 
         var waitUntilStartInSeconds = FromSeconds(5); // value in dalm002.json file
         var opcEvent1 = FireTimersWithPeriodAndReceiveEvents(waitUntilStartInSeconds, expectedCount: 1).First();
-        var timeForFirstEvent = DateTime.Parse(opcEvent1["/Time"].ToString());
+        var timeForFirstEvent = (DateTime)opcEvent1["/Time"];
 
         await NodeShouldHaveStatesAsync(doorOpen1, Active, Enabled).ConfigureAwait(false);
 
         AdvanceToNextStep();
 
         var opcEvent2 = FireTimersWithPeriodAndReceiveEvents(waitUntilStartInSeconds, expectedCount: 1).First();
-        var timeForNextEvent = DateTime.Parse(opcEvent2["/Time"].ToString());
+        var timeForNextEvent = (DateTime)opcEvent2["/Time"];
 
         await NodeShouldHaveStatesAsync(doorOpen1, Inactive, Disabled).ConfigureAwait(false);
 
-        timeForFirstEvent.Should().NotBe(timeForNextEvent);
+        // Alarm times follow the simulation clock that drives the script, not the wall clock.
+        (timeForNextEvent - timeForFirstEvent).Should().Be(waitUntilStartInSeconds + FromMilliseconds(1));
     }
 
     private void AdvanceToNextStep()

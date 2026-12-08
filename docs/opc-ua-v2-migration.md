@@ -1,6 +1,6 @@
 # OPC UA 2.0 migration
 
-Status as of **2026-11-11**: OPC PLC uses exact **2.0.2** SDK packages.
+Status as of **2026-12-07**: OPC PLC uses exact **2.0.3** SDK packages.
 Debug and Release builds use the same public SDK packages, including the model generator.
 The PLC's Debug configuration and debugger image remain available, but SDK binaries are Release-built.
 Test clients now use native runtime type loading and managed
@@ -10,6 +10,90 @@ Debug configuration described here. Recorded main-integration Release and
 Debug suites each passed **908 tests, 0 failed, 0 skipped**; the earlier 903-test results predate main
 integration. A hosted run passed Linux build/tests and image validation for the published
 head. Review fixes described below are local follow-up changes, not covered by that hosted run.
+
+### Official SDK 2.0.3 adoption
+
+All seven central SDK pins and the standalone sample client use stable `2.0.3`, following the
+[upstream 2.0.3 migration guidance](https://github.com/OPCFoundation/UA-.NETStandard/tree/release/2.0/docs/migrate/2.0.3)
+and the [2.0.3 release notes](https://github.com/OPCFoundation/UA-.NETStandard/releases/tag/2.0.3).
+
+- **Synchronous node-manager API (`UA0031`):** no changes needed. Every OPC PLC manager already
+  derives from `AsyncCustomNodeManager` and is registered through `IAsyncNodeManagerFactory`, and
+  none uses `CustomNodeManager2`, `INodeManager*`, `INodeManagerFactory`, `AddSyncNodeManager`,
+  `IMasterNodeManager.NodeManagers` or the SDK factories that became async-only. Namespace indexes
+  are unchanged because all factories were already asynchronous. The SDK reports `UA0031` through
+  `[Obsolete]`, so the warning-free build verifies this.
+- **Predefined-node registration:** calls to the obsolete
+  `AddPredefinedNodeAsync(context, node, ct)` pass `PredefinedNodeRegistration.TopLevel`, which is
+  what the obsolete overload did. A test override moved to the registration overload, which the
+  SDK also calls for every child node. The aggregation simulation (#615) and static reference cases
+  (#614), merged from `preview` after the upgrade, were migrated the same way (two aggregation
+  calls); their 25 tests pass on 2.0.3 with the fail-closed permission checks and browse limits.
+- **History continuation points:** historian raw and event reads use
+  `OperationContext.RestoreHistoryContinuationPoint` / `SaveHistoryContinuationPoint` instead of the
+  context-free `ISessionContinuationPoints.RestoreHistory` / `SaveHistory`, so points are bound to
+  their HistoryRead request.
+- **Namespace metadata workaround removed:** 2.0.3's `NamespaceMetadataRegistry` recognizes untyped
+  `NamespaceMetadataType` objects from plain NodeSet imports, so it no longer adds an empty duplicate
+  under `Server/Namespaces`. The 2.0.2 `NamespaceMetadataImport` helper is deleted and the six
+  NodeSet loaders use `UANodeSet.Import` again. The `NamespaceMetadataTests` regression tests pass
+  unchanged, and user `--nodeset` files are now covered too. The PLC-namespace version override in
+  `PlcServer.PublishNamespaceMetadataAsync` stays: those namespaces have no NodeSet metadata, and
+  the `opcplc` executable emits no `ModelDependency` attributes for the SDK to read.
+- The other SDK issues reported during the 2.0.2 adoption are also fixed in 2.0.3: NodeSet linking
+  no longer keeps both a typed slot child and the generic imported child, the Onboarding model
+  declares the GDS version (no more `MODELGEN012` in the test project), and `UA0021` no longer
+  reports members named `CertificateValidator`. None needed an OPC PLC change.
+- **Anonymous access (behavior preserved):** hosted 2.0.3 servers make anonymous sessions read-only
+  unless configured otherwise. OPC PLC sets `OpcUaServerOptions.AnonymousAccess = Unrestricted`
+  in `PlcServerHost`, so anonymous clients can still write and call methods; `--daa` still
+  disables anonymous authentication. Without it, 105 existing tests failed with
+  `BadUserAccessDenied`.
+- 2.0.3 also adds per-client resource limits, fail-closed permission checks and classic
+  subscriptions on the V2 engine. No other OPC PLC change was needed for them; the full suite
+  passes with the defaults.
+- Restore: the configured package proxy did not yet list 2.0.3 (released 2026-12-04), so local
+  restores used a session-only config with `https://www.nuget.org/api/v2/` as the package source
+  and the proxy as `auditSources`. Auditing stayed enabled and no persistent feed settings changed.
+
+Architecture alignment with 2.0.x (follows the upstream
+[migration guides](https://github.com/OPCFoundation/UA-.NETStandard/tree/master/docs/migrate)):
+
+- **Async startup and disposal:** `Program.Main` awaits `OpcPlcServer.StartAsync` instead of blocking
+  on it. `PlcServer` and `WotConNodeManager` clean up in `DisposeAsyncCore`. `StandardServer.DisposeAsync`
+  never calls `Dispose(bool)`, and `AsyncCustomNodeManager.Dispose(bool)` must not block, so cleanup in
+  `Dispose(bool)` was skipped or blocked a thread. Chaos stop is awaited in `OnServerStoppingAsync`.
+- **WoT-Con model-change events:** assets get a `NodeVersion` (`EnableModelChangeTrackingFor`), the
+  Part 5 §9.32.2 precondition for model-change events. The SDK's `ModelChangeAggregator` /
+  `EmitModelChange` and the automatic `DeleteNodeAsync` emission replace the hand-built
+  `GeneralModelChangeEvent`, and the asset's `NodeVersion` is bumped on every change. The event
+  shape is unchanged: source `Server`, one change for the asset, `AffectedType` `BaseObjectType`.
+  A TD upload deletes its replaced nodes with `emitModelChange: false` and reports one aggregated
+  `ReferenceAdded`/`ReferenceDeleted` change on the asset, not one event per node. A rollback of an
+  unannounced asset emits nothing.
+- **Single simulation clock:** WoT-Con timestamps, `LastModifiedTime` and seed values, plus
+  deterministic alarm `Time`/`EnableTime`/`ActiveTime`, read `TimeService` like the other simulators.
+  Before, they read the wall clock while their timers ran on `TimeService`. The deterministic-alarm
+  model reads the clock through the `SystemHandle` backend. The SDK's own `TimeProvider` is left on the
+  system clock on purpose: 2.0.3 uses it for request deadlines (`RequestManager`) and session
+  admission, and tests move `TimeService` forward by whole timer periods, which would expire pending
+  Publish requests. The AlarmCondition, Reference and SimpleEvents samples keep their wall-clock
+  `System.Threading.Timer` loops unchanged.
+
+Validation results (Windows, .NET SDK 10.0.404):
+
+- Release and Debug solution builds: zero warnings and errors.
+- `dotnet test tests\opc-plc-tests.csproj -c Release --no-build --no-restore --blame-hang-timeout 10m`:
+  **1,230 passed, 0 failed, 2 skipped** with the architecture alignment above, on a clean
+  `--no-incremental` build (1,229 before the new WoT-Con upload model-change test; 1,204 before
+  merging `preview`; the skips are the existing pending-key layout cases). Before the
+  `AnonymousAccess` setting, 112 failed (105 with `BadUserAccessDenied`).
+- Debug, historian, WoT-Con, Boiler2, simulator nodes, deterministic alarms, reference model,
+  namespace metadata, user authentication and server event tests: **421 passed, 0 failed**. After
+  the architecture alignment, the Debug WoT-Con, deterministic alarm, alarm model, server lifecycle,
+  server event and readiness tests: **169 passed, 0 failed**.
+- `tools\scripts\test-package.ps1` standalone consumer against the locally built package:
+  **8 passed**.
 
 ### Official SDK 2.0.2 adoption
 
@@ -38,7 +122,8 @@ All seven central SDK pins and the standalone sample client use stable `2.0.2`, 
   per-client limit. Reverse-connect URLs and timing options remain supported; `--msec` /
   `--maxsessioncount` continues to cap total server sessions.
 - NodeSet2 imports type their `NamespaceMetadataType` objects as `NamespaceMetadataState`, with each
-  property in its generated slot (`NamespaceMetadataImport`). The SDK's namespace metadata publisher
+  property in its generated slot (`NamespaceMetadataImport`; removed again with SDK 2.0.3, which
+  fixes this in the SDK). The SDK's namespace metadata publisher
   and registry only recognize typed metadata; a generic import made them add a second, empty object
   under `Server/Namespaces` for DI, IA, Machinery, Pumps, WoT-Con and Boiler, so clients could read a
   null `NamespaceVersion`. NodeIds and values are unchanged; this behavior already existed with 2.0.1.

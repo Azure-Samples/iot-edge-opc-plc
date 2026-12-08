@@ -19,6 +19,7 @@ public class WotConModelChangeEventTests : SubscriptionTestsBase
     private const uint CreateAssetMethodInstanceId = 32;
     private const uint DeleteAssetMethodInstanceId = 35;
     private const uint CreateAssetForEndpointTypeMethodId = 49;
+    private const uint FileCloseAndUpdateTypeMethodId = 111;
 
     private NodeId _eventType;
 
@@ -97,6 +98,37 @@ public class WotConModelChangeEventTests : SubscriptionTestsBase
         AssertModelChange(assetId, ModelChangeStructureVerbMask.NodeDeleted, expectedEventCount: 2);
     }
 
+    [Test]
+    public async Task UploadThingDescription_ReportsOneAssetChangePerGeneration()
+    {
+        ClearEvents();
+
+        var assetId = await CreateAssetAsync("ModelChangeUpload_" + Guid.NewGuid().ToString("N")[..8])
+            .ConfigureAwait(false);
+        var fileId = await ResolveWotFileAsync(assetId).ConfigureAwait(false);
+
+        await UploadThingDescriptionAsync(fileId, "first", "second").ConfigureAwait(false);
+        await UploadThingDescriptionAsync(fileId, "third").ConfigureAwait(false);
+
+        // ReceiveEvents asserts the exact total, so a duplicate emission fails the test.
+        var verbs = ReceiveEvents(3)
+            .Cast<EventFieldList>()
+            .Select(EventFieldListToDictionary)
+            .Select(fields => GetChanges(fields).Should().ContainSingle().Subject)
+            .Select(change =>
+            {
+                change.Affected.Should().Be(assetId);
+                return (ModelChangeStructureVerbMask)change.Verb;
+            })
+            .ToList();
+
+        // A re-upload replaces every TD-derived node but must raise a single change, not one per node.
+        verbs.Should().Equal(
+            ModelChangeStructureVerbMask.NodeAdded,
+            ModelChangeStructureVerbMask.ReferenceAdded,
+            ModelChangeStructureVerbMask.ReferenceDeleted | ModelChangeStructureVerbMask.ReferenceAdded);
+    }
+
     private void AssertModelChange(
         NodeId assetId,
         ModelChangeStructureVerbMask expectedVerb,
@@ -147,6 +179,70 @@ public class WotConModelChangeEventTests : SubscriptionTestsBase
         var assetId = outputs.Should().ContainSingle().Subject.GetNodeId();
         assetId.IsNull.Should().BeFalse();
         return assetId;
+    }
+
+    private async Task<NodeId> ResolveWotFileAsync(NodeId assetId)
+    {
+        var response = await Session.TranslateBrowsePathsToNodeIdsAsync(
+            null,
+            new List<BrowsePath>
+            {
+                new()
+                {
+                    StartingNode = assetId,
+                    RelativePath = new RelativePath
+                    {
+                        Elements =
+                        [
+                            new RelativePathElement
+                            {
+                                ReferenceTypeId = ReferenceTypeIds.HasComponent,
+                                IncludeSubtypes = true,
+                                TargetName = new QualifiedName("WoTFile", WotConNamespaceIndex),
+                            },
+                        ],
+                    },
+                },
+            },
+            CancellationToken.None).ConfigureAwait(false);
+
+        var target = response.Results.ToArray().Should().ContainSingle().Subject.Targets.ToArray()
+            .Should().ContainSingle().Subject;
+        return ToNodeId(target.TargetId);
+    }
+
+    private async Task UploadThingDescriptionAsync(NodeId fileId, params string[] propertyNames)
+    {
+        string properties = string.Join(", ", propertyNames.Select(name => $$"""
+            "{{name}}": { "type": "integer" }
+            """));
+        string td = $$"""
+            {
+              "@context": "https://www.w3.org/2022/wot/td/v1.1",
+              "title": "ModelChangeThing",
+              "properties": { {{properties}} }
+            }
+            """;
+
+        var (openStatus, openOutputs) = await CallAsync(
+            fileId,
+            new NodeId(Methods.FileType_Open, 0),
+            [new Variant((byte)6)]).ConfigureAwait(false);
+        StatusCode.IsGood(openStatus).Should().BeTrue("Open should succeed, got {0}", openStatus);
+        uint handle = Convert.ToUInt32(openOutputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy));
+
+        var (writeStatus, _) = await CallAsync(
+            fileId,
+            new NodeId(Methods.FileType_Write, 0),
+            [new Variant(handle), Variant.From((ByteString)System.Text.Encoding.UTF8.GetBytes(td))])
+            .ConfigureAwait(false);
+        StatusCode.IsGood(writeStatus).Should().BeTrue("Write should succeed, got {0}", writeStatus);
+
+        var (closeStatus, _) = await CallAsync(
+            fileId,
+            WotConNodeId(FileCloseAndUpdateTypeMethodId),
+            [new Variant(handle)]).ConfigureAwait(false);
+        StatusCode.IsGood(closeStatus).Should().BeTrue("CloseAndUpdate should succeed, got {0}", closeStatus);
     }
 
     private async Task<(StatusCode Status, List<Variant> Outputs)> CallAsync(

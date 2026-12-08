@@ -639,6 +639,7 @@ dotnet opcplc.dll --at KubernetesSecret --ksns opcplc --ap pki/own --tp pki/trus
 User authentication:
 
 * Anonymous and X.509 certificate authentication are enabled by default. Username/password authentication is **disabled** by default and there are no built-in credentials.
+* Anonymous sessions have the same access as before OPC UA SDK 2.0.3: they can read, write and call methods. OPC PLC opts out of the SDK 2.0.3 hosting default that makes anonymous sessions read-only. Use `--daa` to disable anonymous access entirely.
 * To enable it, supply your own accounts: `--au`/`--ac` for the admin user (granted the SecurityAdmin/ConfigureAdmin roles, required for GDS push) and/or `--du`/`--dc` for a non-privileged user. Each username must be supplied together with its password.
 * The server refuses to start if all authentication mechanisms are disabled, i.e. `--daa` and `--dca` are set and no username/password credentials were supplied.
 * `--dua` suppresses username/password authentication even when credentials are configured.

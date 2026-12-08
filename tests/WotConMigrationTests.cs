@@ -653,13 +653,14 @@ public class WotConMigrationTests
         public Func<NodeState, Task> BeforeRegistration { get; set; }
 
         protected override async ValueTask AddPredefinedNodeAsync(
-            ISystemContext context, NodeState node, CancellationToken cancellationToken = default)
+            ISystemContext context, NodeState node, PredefinedNodeRegistration registration,
+            CancellationToken cancellationToken = default)
         {
             if (BeforeRegistration is not null)
             {
                 await BeforeRegistration(node).ConfigureAwait(false);
             }
-            await base.AddPredefinedNodeAsync(context, node, cancellationToken).ConfigureAwait(false);
+            await base.AddPredefinedNodeAsync(context, node, registration, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -790,7 +791,7 @@ public class WotConMigrationTests
             }
             finally
             {
-                Manager.Dispose();
+                await Manager.DisposeAsync().ConfigureAwait(false);
             }
         }
     }
