@@ -3,7 +3,7 @@
 ## Project Overview
 
 OPC UA PLC server simulator for Azure IoT Edge. Generates random data, anomalies,
-alarms, and supports user-defined nodes. Built with C# 12 / .NET 10.0, using the
+alarms, and supports user-defined nodes. Built with C# 12 / .NET 11.0, using the
 OPC Foundation UA SDK and ASP.NET Core for web hosting.
 
 ## Build Commands
@@ -40,7 +40,7 @@ docker build -f Dockerfile.release -t iotedge/opc-plc .
 
 ```
 src/                          # Main application
-  opc-plc.csproj              # Target: net10.0, LangVersion: Preview
+  opc-plc.csproj              # Target: net11.0, LangVersion: Preview
   Program.cs                  # Entry point
   OpcPlcServer.cs             # Server orchestration, plugin loading
   PlcServer.cs                # OPC UA StandardServer override
