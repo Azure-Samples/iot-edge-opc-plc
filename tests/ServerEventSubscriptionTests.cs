@@ -280,8 +280,8 @@ public class ServerEventSubscriptionTests
 
     private static async Task<bool> WaitAsync(Task task, TimeSpan timeout)
     {
-        Task completed = await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false);
-        return completed == task;
+        await task.WaitAsync(timeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        return task.IsCompleted;
     }
 
     private sealed class NotificationCounters

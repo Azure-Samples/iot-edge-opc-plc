@@ -45,9 +45,9 @@ public class AlarmConditionNodeManagerTests
             lockHeld.Wait(LookupTimeout).Should().BeTrue();
 
             Task<object> lookup = Task.Run(() => alarmNodeManager.GetManagerHandle(ObjectIds.Server));
-            Task completed = await Task.WhenAny(lookup, Task.Delay(LookupTimeout)).ConfigureAwait(false);
+            await ((Task)lookup).WaitAsync(LookupTimeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
-            completed.Should().BeSameAs(lookup, "a lookup of a foreign node must not wait for the alarm lock");
+            lookup.IsCompleted.Should().BeTrue("a lookup of a foreign node must not wait for the alarm lock");
             (await lookup.ConfigureAwait(false)).Should().BeNull();
         }
         finally
