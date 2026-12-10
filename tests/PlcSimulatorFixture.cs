@@ -379,7 +379,7 @@ public class PlcSimulatorFixture
             }
             catch (ServiceResultException) when (sw.Elapsed < TimeSpan.FromSeconds(10))
             {
-                await _log.WriteLineAsync("Retrying to access endpoint...").ConfigureAwait(false);
+                await _log.WriteLineAsync("Retrying to access endpoint...", cancellationToken).ConfigureAwait(false);
                 await Task.Delay(100, cancellationToken).ConfigureAwait(false);
             }
         }

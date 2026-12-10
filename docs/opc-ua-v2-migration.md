@@ -338,7 +338,7 @@ The `--interactive` push option permits sign-in; `--api-key az` is only a requir
 credential. The account must have permission to publish to the feed. Only the `.nupkg` is uploaded;
 symbol packages are excluded, and duplicate-version or authentication failures are reported as errors.
 
-Use the .NET 10 SDK and run commands from the repository root. Nerdbank.GitVersioning needs full Git
+Use the .NET 11 SDK and run commands from the repository root. Nerdbank.GitVersioning needs full Git
 history. [Directory.Packages.props](../Directory.Packages.props) pins all seven direct OPC runtime
 and analyzer packages; the validated dependency graphs contain only `2.0.2` OPC packages.
 
