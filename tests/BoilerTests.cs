@@ -89,9 +89,9 @@ public class BoilerTests : SimulatorTestsBase
                     .Should().Be(ServiceResult.Good);
             });
             methodStarted.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue();
-            var completed = await Task.WhenAny(command, Task.Delay(TimeSpan.FromMilliseconds(100)))
-                .ConfigureAwait(false);
-            completed.Should().NotBe(command, "commands must wait for the simulation's compound update");
+            await command.WaitAsync(TimeSpan.FromMilliseconds(100))
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            command.IsCompleted.Should().BeFalse("commands must wait for the simulation's compound update");
         }
         finally
         {

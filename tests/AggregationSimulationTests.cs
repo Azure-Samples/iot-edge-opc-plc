@@ -465,7 +465,8 @@ public class AggregationSimulationTests : SimulatorTestsBase
         {
             (await valueWritten.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false)).Should().BeTrue();
             outage = SetAvailabilityAsync(true, false, true);
-            await Task.WhenAny(outage, Task.Delay(500)).ConfigureAwait(false);
+            await outage.WaitAsync(TimeSpan.FromMilliseconds(500))
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
         finally
         {

@@ -302,13 +302,15 @@ public class ServerEventSubscriptionTests
 
     private static async Task<bool> WaitAsync(Task task, TimeSpan timeout)
     {
-        Task completed = await Task.WhenAny(task, Task.Delay(timeout)).ConfigureAwait(false);
-        if (completed != task)
+        try
+        {
+            await task.WaitAsync(timeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException) when (!task.IsCompleted)
         {
             return false;
         }
 
-        await task.ConfigureAwait(false);
         return true;
     }
 

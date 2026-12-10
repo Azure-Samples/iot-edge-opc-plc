@@ -135,6 +135,6 @@ public class ReverseConnectTests
     private static async Task StopServerAsync(CancellationTokenSource serverCts, Task serverTask)
     {
         await serverCts.CancelAsync().ConfigureAwait(false);
-        await Task.WhenAny(serverTask, Task.Delay(Timeout)).ConfigureAwait(false);
+        await serverTask.WaitAsync(Timeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 }

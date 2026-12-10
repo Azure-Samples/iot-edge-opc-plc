@@ -510,7 +510,7 @@ as for raw data reads.
 The build generates a `Microsoft.IoTEdge.OpcPlc` NuGet package for embedding the server, for example in
 integration tests. It is not published to nuget.org.
 
-The runnable .NET 10 NUnit sample is [samples/OpcUaUnitTests.csproj](samples/OpcUaUnitTests.csproj), using
+The runnable .NET 11 NUnit sample is [samples/OpcUaUnitTests.csproj](samples/OpcUaUnitTests.csproj), using
 [samples/OpcPlcBase.cs](samples/OpcPlcBase.cs) and [samples/OpcUaUnitTests.cs](samples/OpcUaUnitTests.cs).
 It starts and stops its own server asynchronously, uses isolated temporary PKI, and tests secure reads,
 writes, runtime types, restart, and packaged assets. Set `OpcPlcPackageVersion` to the exact version

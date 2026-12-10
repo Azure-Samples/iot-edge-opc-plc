@@ -51,9 +51,9 @@ public class AlarmConditionNodeManagerTests
             lockHeld.Wait(LookupTimeout).Should().BeTrue();
 
             Task<object> lookup = Task.Run(() => alarmNodeManager.GetManagerHandleAsync(nodeId).AsTask());
-            Task completed = await Task.WhenAny(lookup, Task.Delay(LookupTimeout)).ConfigureAwait(false);
+            await ((Task)lookup).WaitAsync(LookupTimeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
 
-            completed.Should().BeSameAs(lookup, "permission lookups must not wait for an unrelated lock");
+            lookup.IsCompleted.Should().BeTrue("permission lookups must not wait for an unrelated lock");
             object handle = await lookup.ConfigureAwait(false);
             if (lookupAlarmSource)
             {
