@@ -169,11 +169,11 @@ Schemes are matched case-insensitively. BACnet and other protocols are not serve
 
 **TD upload (`CloseAndUpdate`, §6.3.10.2).** After the JSON / `title` gate:
 
-| Condition                                                                                                           | Result              |
-| ------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| Condition                                                                                                                                                                                                                                                 | Result              |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
 | A property, action or event without a non-empty `forms` array, an empty Thing-level `forms` array, a form without a string `href`, a relative `href` without `base`, or a `base` that is not a string holding an absolute URI (including `""` and `null`) | `Bad_DecodingError` |
-| The scheme of any `href` (resolved against `base`) or of `base` itself is not served by a binding                   | `Bad_NotSupported`  |
-| Any of those schemes belongs to `unreachableSimulator` ("asset was not found on the network")                       | `Bad_NotFound`      |
+| The scheme of any `href` (resolved against `base`) or of `base` itself is not served by a binding                                                                                                                                                         | `Bad_NotSupported`  |
+| Any of those schemes belongs to `unreachableSimulator` ("asset was not found on the network")                                                                                                                                                             | `Bad_NotFound`      |
 
 A relative `href` inherits the `base` scheme (RFC 3986 §5.2), so `"base":
 "modbus+tcp://host:1502/1"` with `"href": "0?quantity=1"` is a Modbus form. A
@@ -197,12 +197,12 @@ A rejected call leaves no asset behind.
 agrees with `CreateAssetForEndpoint` and does not require an existing asset.
 The method returns `Good`; the verdict is in the outputs:
 
-| Endpoint                         | `Success` | `Status`              |
-| -------------------------------- | --------- | --------------------- |
-| Scheme of a reachable binding    | `true`    | `Simulated`           |
-| `opcplc-unreachable://…`         | `false`   | `Unreachable`         |
-| Scheme no binding serves         | `false`   | `UnsupportedProtocol` |
-| No URI scheme (e.g. `10.0.0.1:502`) | `false` | `InvalidEndpoint`     |
+| Endpoint                            | `Success` | `Status`              |
+| ----------------------------------- | --------- | --------------------- |
+| Scheme of a reachable binding       | `true`    | `Simulated`           |
+| `opcplc-unreachable://…`            | `false`   | `Unreachable`         |
+| Scheme no binding serves            | `false`   | `UnsupportedProtocol` |
+| No URI scheme (e.g. `10.0.0.1:502`) | `false`   | `InvalidEndpoint`     |
 
 **`DiscoverAssets` (§6.3.4)** is unchanged: it lists the `AssetEndpoint` of
 the currently existing assets.
