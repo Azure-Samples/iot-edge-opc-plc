@@ -405,6 +405,7 @@ as for raw data reads.
 
 ## Build
 Pull requests and pushes to `main` are built and tested by [GitHub Actions](.github/workflows/build.yml).
+The `NuGet package age` check fails if a restored package version was published less than 7 days ago (packages owned by Microsoft on nuget.org are exempt). Re-run it after the time it reports.
 Release container images (MCR) and the NuGet package are published by an internal Microsoft pipeline; this repository contains no publishing configuration or credentials.
 
 To build and test locally:
