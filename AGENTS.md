@@ -59,7 +59,7 @@ tests/                        # Integration tests (NUnit)
   PlcSimulatorFixture.cs      # Starts real OPC PLC server with mocked time
   SimulatorTestsBase.cs       # Base class for read/write tests
   MonitoringTestsBase.cs      # Base class for subscription/event tests
-tools/scripts/                # PowerShell CI/build scripts
+tools/scripts/                # Developer scripts (e.g. local aggregation simulation deployment)
 ```
 
 ## Code Style Guidelines
@@ -198,6 +198,7 @@ public async Task Telemetry_ChangesWithPeriod(string id, Type type, uint period,
 Tests also use `.ConfigureAwait(false)` on all awaits, matching production code.
 
 ## CI/CD
-- **Azure DevOps Pipelines** (`azure-pipelines.yml`): builds solution, runs tests (30-min timeout), builds Docker images
+- **GitHub Actions** (`.github/workflows/build.yml`): builds Debug and Release, runs tests (30-min timeout) on PRs and pushes to `main`/`release/**`
 - **GitHub Actions**: CodeQL security scanning on push/PR to `main`
-- **Versioning**: Nerdbank.GitVersioning (`version.json`, current: 2.12.x)
+- **Publishing**: container images (MCR) and the NuGet package are published by an internal Microsoft pipeline; this repo has no publishing code or credentials
+- **Versioning**: Nerdbank.GitVersioning (`version.json`); released versions are the [GitHub releases](https://github.com/Azure-Samples/iot-edge-opc-plc/releases)

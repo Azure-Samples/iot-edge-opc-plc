@@ -42,10 +42,11 @@ The implementation is based on .NET Core so it is cross-platform. The recommende
 ### Quickstart
 A Docker container of the component is hosted in the Microsoft Container Registry (MCR) and can be pulled by:
 ~~~console
-docker pull mcr.microsoft.com/iotedge/opc-plc:<See version.json>
+docker pull mcr.microsoft.com/iotedge/opc-plc:<version>
 ~~~
 
-The tags of the container match the tags of this repository and the containers are available for Windows and Linux.
+Replace `<version>` with the version of the [latest release](https://github.com/Azure-Samples/iot-edge-opc-plc/releases/latest), or use `latest`.
+The tags of the container match the release tags of this repository and the containers are available for Linux (amd64 and arm64).
 
 Sample start command for Docker:
 ~~~console
@@ -403,17 +404,16 @@ as for raw data reads.
 - Note: The NuGet package is not published to NuGet.org
 
 ## Build
-The build scripts are for Azure DevOps and the container build is done in ACR. To use your own ACR you need to:
+Pull requests and pushes to `main` are built and tested by [GitHub Actions](.github/workflows/build.yml).
+Release container images (MCR) and the NuGet package are published by an internal Microsoft pipeline; this repository contains no publishing configuration or credentials.
 
-- Create a **service connection** called azureiiot to the subscription/resource group in which your ACR is located
-- Set a variable called **BUILD_REGISTRY** with the name of your Azure Container Registry
-
-Using `<reporoot>/tools/scripts/build.ps1` you can also build with Docker Desktop locally. The sample below builds a debug container and is started at the root of the repository:
+To build and test locally:
 ~~~powershell
-.\tools\scripts\build.ps1 -Path . -Debug
+dotnet build opcplc.sln -c Release
+dotnet test tests/opc-plc-tests.csproj -c Release
 ~~~
 
-If you want to build using Docker yourself, you can use the provided Dockerfiles.
+To build a container image yourself, use the provided Dockerfiles from the root of the repository (requires the full git history for versioning).
 For a release build:
 ~~~powershell
 docker build -f Dockerfile.release -t iotedge/opc-plc .
