@@ -134,6 +134,34 @@ public abstract class SubscriptionTestsBase : SimulatorTestsBase
         return values;
     }
 
+    /// <summary>
+    /// Wait until at least a given number of events have been received or the timeout expires, and return them.
+    /// Unlike <see cref="ReceiveEvents"/>, this returns as soon as the minimum count is reached.
+    /// </summary>
+    /// <param name="minimumCount">Minimum number of events to receive.</param>
+    /// <param name="timeout">Maximum time to wait.</param>
+    protected IEnumerable<Dictionary<string, object>> ReceiveAtLeastEventsAsDictionary(int minimumCount, TimeSpan timeout)
+    {
+        var events = new List<MonitoredItemNotificationEventArgs>();
+
+        var sw = Stopwatch.StartNew();
+        while (events.Count < minimumCount && sw.Elapsed < timeout)
+        {
+            Thread.Sleep(TimeSpan.FromMilliseconds(100));
+            while (_receivedEvents.TryDequeue(out var item))
+            {
+                events.Add(item);
+            }
+        }
+
+        events.Should().HaveCountGreaterThanOrEqualTo(minimumCount);
+
+        return events
+            .Select(a => (EventFieldList)a.NotificationValue)
+            .Select(EventFieldListToDictionary)
+            .ToList();
+    }
+
     protected IEnumerable<Dictionary<string, object>> FireTimersWithPeriodAndReceiveEvents(TimeSpan period, int expectedCount)
     {
         FireTimersWithPeriod(period, numberOfTimes: 1);
