@@ -202,4 +202,6 @@ Tests also use `.ConfigureAwait(false)` on all awaits, matching production code.
 - **NuGet package age** (`tools/scripts/check_nuget_package_age.py`): fails when a direct or transitive package version was published less than 7 days ago (to the second); packages owned by `Microsoft` on nuget.org are exempt. Dependabot uses a matching cooldown
 - **GitHub Actions**: CodeQL security scanning on push/PR to `main`
 - **Publishing**: container images (MCR) and the NuGet package are published by an internal Microsoft pipeline; this repo has no publishing code or credentials
-- **Versioning**: Nerdbank.GitVersioning (`version.json`); released versions are the [GitHub releases](https://github.com/Azure-Samples/iot-edge-opc-plc/releases)
+- **Versioning**: Nerdbank.GitVersioning (`version.json`); released versions are the [GitHub releases](https://github.com/Azure-Samples/iot-edge-opc-plc/releases).
+  `version.json` contains only `major.minor` (e.g. `2.15`); the patch is the version height and increments automatically, so do not bump it per PR.
+  Change `version` only for a new major/minor, and use `versionHeightOffset` to set the starting patch. Never add a prerelease suffix
