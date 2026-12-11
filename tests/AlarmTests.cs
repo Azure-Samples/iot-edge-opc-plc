@@ -3,6 +3,7 @@ namespace OpcPlc.Tests;
 using FluentAssertions;
 using NUnit.Framework;
 using Opc.Ua;
+using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 
@@ -47,8 +48,10 @@ public class AlarmTests : SubscriptionTestsBase
     [Test]
     public void AlarmEventSubscribed_FiresNotification()
     {
-        // Assert
-        var events = ReceiveEventsAsDictionary(1);
+        // SouthMotor TripAlarm events come only from the real-time alarm simulation, which changes
+        // its state every 10 s (the deterministic heartbeat uses the source's first alarm, not the TripAlarm).
+        // Wait for several cycles to tolerate publishing delay and timer jitter on slow CI agents.
+        var events = ReceiveAtLeastEventsAsDictionary(1, TimeSpan.FromSeconds(30));
         foreach (var value in events)
         {
             value.Should().Contain(new Dictionary<string, object> {
