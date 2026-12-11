@@ -203,5 +203,7 @@ Tests also use `.ConfigureAwait(false)` on all awaits, matching production code.
 - **GitHub Actions**: CodeQL security scanning on push/PR to `main`
 - **Publishing**: container images (MCR) and the NuGet package are published by an internal Microsoft pipeline; this repo has no publishing code or credentials
 - **Versioning**: Nerdbank.GitVersioning (`version.json`); released versions are the [GitHub releases](https://github.com/Azure-Samples/iot-edge-opc-plc/releases).
-  `version.json` contains only `major.minor` (e.g. `2.15`); the patch is the version height and increments automatically, so do not bump it per PR.
-  Change `version` only for a new major/minor, and use `versionHeightOffset` to set the starting patch. Never add a prerelease suffix
+  `version.json` contains only `major.minor` (e.g. `2.15`); the patch is `version height + versionHeightOffset` and increments automatically, so do not bump it per PR.
+  The version height counts commits since `version` last changed; the commit that changes it has height 1.
+  For a new major/minor, change `version` and set `versionHeightOffset` to `-1` in the same PR, so the first build is `x.y.0` (a left-over offset would carry over, e.g. `2.16.18`).
+  Otherwise do not change `versionHeightOffset`; only increase it to skip patch numbers, never decrease it. Never add a prerelease suffix
