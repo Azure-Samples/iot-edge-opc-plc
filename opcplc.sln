@@ -6,7 +6,6 @@ MinimumVisualStudioVersion = 10.0.40219.1
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Solution Items", "Solution Items", "{99F0F8B6-79F2-45FB-A5B7-5A3CD731A43D}"
 	ProjectSection(SolutionItems) = preProject
 		.editorconfig = .editorconfig
-		azure-pipelines.yml = azure-pipelines.yml
 		common.props = common.props
 		deterministic-alarms.md = deterministic-alarms.md
 		README.md = README.md
@@ -19,20 +18,13 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tools", "tools", "{5DD19E36
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "scripts", "scripts", "{5C55721F-4E2A-4DEF-864F-17D68BEBC3DB}"
 	ProjectSection(SolutionItems) = preProject
-		tools\scripts\acr-build.ps1 = tools\scripts\acr-build.ps1
-		tools\scripts\acr-matrix.ps1 = tools\scripts\acr-matrix.ps1
-		tools\scripts\build.ps1 = tools\scripts\build.ps1
-		tools\scripts\get-matrix.ps1 = tools\scripts\get-matrix.ps1
-		tools\scripts\get-root.ps1 = tools\scripts\get-root.ps1
-		tools\scripts\get-version.ps1 = tools\scripts\get-version.ps1
-		tools\scripts\set-version.ps1 = tools\scripts\set-version.ps1
+		tools\scripts\Deploy-LocalAggregationSimulation.ps1 = tools\scripts\Deploy-LocalAggregationSimulation.ps1
 	EndProjectSection
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "templates", "templates", "{E32C2238-5380-471E-B15E-4B11A8C27528}"
 	ProjectSection(SolutionItems) = preProject
-		tools\templates\acrbuild.yml = tools\templates\acrbuild.yml
 		tools\templates\azuredeploy.opcplc.aci.json = tools\templates\azuredeploy.opcplc.aci.json
-		tools\templates\ci.yml = tools\templates\ci.yml
+		.github\workflows\build.yml = .github\workflows\build.yml
 		.github\workflows\codeql-analysis.yml = .github\workflows\codeql-analysis.yml
 	EndProjectSection
 EndProject
