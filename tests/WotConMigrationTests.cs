@@ -117,11 +117,11 @@ public class WotConMigrationTests
         var (asset, file) = await fixture.CreateAssetAsync("Pump").ConfigureAwait(false);
         const string description = """
             {"title":"Pump","base":"opc.tcp://pump","properties":{
-              "temperature":{"type":"number","unit":"degC","readOnly":true},
-              "levels":{"type":"array","items":{"type":"integer"}},
-              "quiet":{"type":"integer","observable":false},
-              "command":{"type":"string","writeOnly":true}},
-             "actions":{"reset":{"input":{"type":"string"},"output":{"type":"boolean"}}}}
+              "temperature":{"type":"number","unit":"degC","readOnly":true,"forms":[{"href":"temperature"}]},
+              "levels":{"type":"array","items":{"type":"integer"},"forms":[{"href":"levels"}]},
+              "quiet":{"type":"integer","observable":false,"forms":[{"href":"quiet"}]},
+              "command":{"type":"string","writeOnly":true,"forms":[{"href":"command"}]}},
+             "actions":{"reset":{"input":{"type":"string"},"output":{"type":"boolean"},"forms":[{"href":"reset"}]}}}
             """;
         ServiceResult result = await fixture.UploadAsync(file, Encoding.UTF8.GetBytes(description)).ConfigureAwait(false);
         ServiceResult.IsGood(result).Should().BeTrue();
@@ -183,9 +183,9 @@ public class WotConMigrationTests
         var known = await fixture.CallAsync(fixture.Management, connection, new Variant("opc.tcp://a"))
             .ConfigureAwait(false);
         known.Outputs.Should().Equal(new Variant(true), new Variant("Simulated"));
-        var unknown = await fixture.CallAsync(fixture.Management, connection, new Variant("opc.tcp://missing"))
-            .ConfigureAwait(false);
-        unknown.Outputs.Should().Equal(new Variant(false), new Variant("UnknownEndpoint"));
+        var unreachable = await fixture.CallAsync(fixture.Management, connection,
+            new Variant("opcplc-unreachable://missing")).ConfigureAwait(false);
+        unreachable.Outputs.Should().Equal(new Variant(false), new Variant("Unreachable"));
         var invalid = await fixture.CallAsync(fixture.Management, connection, new Variant(" ")).ConfigureAwait(false);
         invalid.Status.StatusCode.Should().Be((StatusCode)StatusCodes.BadInvalidArgument);
     }
@@ -214,7 +214,7 @@ public class WotConMigrationTests
         ServiceResult utf8 = await fixture.UploadAsync(file, [0xC3, 0x28]).ConfigureAwait(false);
         utf8.StatusCode.Should().Be((StatusCode)StatusCodes.BadDecodingError);
         ServiceResult binding = await fixture.UploadAsync(file, Encoding.UTF8.GetBytes(
-            """{"title":"Invalid","@context":"https://www.w3.org/2019/wot/modbus"}""")).ConfigureAwait(false);
+            """{"title":"Invalid","base":"coap://invalid"}""")).ConfigureAwait(false);
         binding.StatusCode.Should().Be((StatusCode)StatusCodes.BadNotSupported);
         file.OpenCount.Value.Should().Be(0);
     }
@@ -275,14 +275,14 @@ public class WotConMigrationTests
         await using var cleanup = fixture.ConfigureAwait(false);
         var (asset, file) = await fixture.CreateAssetAsync("Replace").ConfigureAwait(false);
         ServiceResult first = await fixture.UploadAsync(file, Encoding.UTF8.GetBytes(
-            """{"title":"First","base":"opc.tcp://old","properties":{"old":{"type":"number"}},"actions":{"oldAction":{}}}"""))
+            """{"title":"First","base":"opc.tcp://old","properties":{"old":{"type":"number","forms":[{"href":"old"}]}},"actions":{"oldAction":{"forms":[{"href":"oldAction"}]}}}"""))
             .ConfigureAwait(false);
         ServiceResult.IsGood(first).Should().BeTrue("{0}", first);
         NodeId oldProperty = fixture.Child<BaseDataVariableState>(asset, "old").NodeId;
         NodeId oldAction = fixture.Child<MethodState>(asset, "oldAction").NodeId;
         NodeId oldEndpoint = fixture.Child<PropertyState<string>>(asset, "AssetEndpoint").NodeId;
         ServiceResult second = await fixture.UploadAsync(file, Encoding.UTF8.GetBytes(
-            """{"title":"Second","properties":{"new":{"type":"boolean"}}}""")).ConfigureAwait(false);
+            """{"title":"Second","properties":{"new":{"type":"boolean","forms":[{"href":"opcplc-sim://new/new"}]}}}""")).ConfigureAwait(false);
         ServiceResult.IsGood(second).Should().BeTrue("{0}", second);
         fixture.Find<NodeState>(oldProperty).Should().BeNull();
         fixture.Find<NodeState>(oldAction).Should().BeNull();
@@ -366,11 +366,11 @@ public class WotConMigrationTests
         await using var cleanup = fixture.ConfigureAwait(false);
         var (asset, file) = await fixture.CreateAssetAsync("Types").ConfigureAwait(false);
         const string description = """
-            {"title":"Types","properties":{
-              "clock":{"type":"string","format":"date-time"},
-              "labels":{"type":"array","items":{"type":"string"}},
-              "flags":{"type":"array","items":{"type":"boolean"}}},
-             "actions":{"sample":{"output":{"type":"object","properties":{
+            {"title":"Types","base":"opcplc-sim://types/","properties":{
+              "clock":{"type":"string","format":"date-time","forms":[{"href":"clock"}]},
+              "labels":{"type":"array","items":{"type":"string"},"forms":[{"href":"labels"}]},
+              "flags":{"type":"array","items":{"type":"boolean"},"forms":[{"href":"flags"}]}},
+             "actions":{"sample":{"forms":[{"href":"sample"}],"output":{"type":"object","properties":{
                "levels":{"type":"array","items":{"type":"number"}},
                "flags":{"type":"array","items":{"type":"boolean"}},
                "label":{"type":"string"}}}}}}
@@ -519,7 +519,7 @@ public class WotConMigrationTests
         await using var cleanup = fixture.ConfigureAwait(false);
         var (asset, file) = await fixture.CreateAssetAsync("Drain").ConfigureAwait(false);
         ServiceResult uploaded = await fixture.UploadAsync(file, Encoding.UTF8.GetBytes(
-            """{"title":"Drain","properties":{"level":{"type":"number"},"next":{"type":"number"}}}"""))
+            """{"title":"Drain","base":"opcplc-sim://drain/","properties":{"level":{"type":"number","forms":[{"href":"level"}]},"next":{"type":"number","forms":[{"href":"next"}]}}}"""))
             .ConfigureAwait(false);
         ServiceResult.IsGood(uploaded).Should().BeTrue();
         var variable = fixture.Child<BaseDataVariableState>(asset, "level");
@@ -580,7 +580,7 @@ public class WotConMigrationTests
             return Task.CompletedTask;
         };
         Task<ServiceResult> upload = fixture.UploadAsync(file, Encoding.UTF8.GetBytes(
-            """{"title":"Serialized","properties":{"level":{"type":"number"}}}"""));
+            """{"title":"Serialized","base":"opcplc-sim://serialized/","properties":{"level":{"type":"number","forms":[{"href":"level"}]}}}"""));
         Task<(ServiceResult Status, List<Variant> Outputs)> deletion = null;
         try
         {

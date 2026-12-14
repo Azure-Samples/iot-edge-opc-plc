@@ -16,24 +16,52 @@ internal sealed class ThingDescriptionInfo
     public string Name { get; set; }
 
     /// <summary>
-    /// String entries from the TD's top-level <c>@context</c>. Used by the WoT-Con
-    /// binding validator to detect which protocol bindings the TD relies on.
-    /// Non-string entries (prefix maps) are not included.
-    /// </summary>
-    public List<string> Contexts { get; set; } = new();
-
-    /// <summary>
-    /// TD's top-level <c>base</c> URI (W3C WoT TD 1.1 §5.3.1.1). Treated as the asset's
-    /// endpoint hint; surfaced on <c>IWoTAssetType.AssetEndpoint</c> and listed by
-    /// <c>DiscoverAssets</c> (OPC 10100-1 §6.3.4 / §6.3.8). <c>null</c> when the TD omits
-    /// <c>base</c>; per OPC 10100-1 §6.3.8 <c>AssetEndpoint</c> is Optional, so a
-    /// missing <c>base</c> simply leaves the asset out of <c>DiscoverAssets</c>.
+    /// TD's top-level <c>base</c> URI (W3C WoT TD 1.1 §5.3.1.1), verbatim. Relative form
+    /// <c>href</c>s resolve against it. Also treated as the asset's endpoint hint: surfaced on
+    /// <c>IWoTAssetType.AssetEndpoint</c> and listed by <c>DiscoverAssets</c>
+    /// (OPC 10100-1 §6.3.4 / §6.3.8). <c>null</c> when the TD omits <c>base</c> or when it is
+    /// not a JSON string (see <see cref="HasInvalidBase"/>); per OPC 10100-1 §6.3.8
+    /// <c>AssetEndpoint</c> is Optional, so a missing <c>base</c> simply leaves the asset out of
+    /// <c>DiscoverAssets</c>. Blank values are kept so the binding validator can reject them.
     /// </summary>
     public string Base { get; set; }
+
+    /// <summary>True when the TD declares <c>base</c> with a value that is not a JSON string.</summary>
+    public bool HasInvalidBase { get; set; }
 
     public Dictionary<string, ThingPropertyInfo> Properties { get; set; } = new();
 
     public Dictionary<string, ThingActionInfo> Actions { get; set; } = new();
+
+    /// <summary>
+    /// Form <c>href</c>s of every property, action and event plus the optional Thing-level
+    /// <c>forms</c>, in document order. Consumed by the WoT-Con binding validator, which
+    /// derives each form's protocol from its URI scheme.
+    /// </summary>
+    public List<ThingFormsInfo> Forms { get; set; } = new();
+}
+
+/// <summary>
+/// The <c>forms</c> of one interaction affordance (or of the Thing itself), reduced to what
+/// binding validation needs.
+/// </summary>
+internal sealed class ThingFormsInfo
+{
+    /// <summary>
+    /// Location in the TD used in diagnostics, e.g. <c>properties/temperature</c>,
+    /// <c>actions/reset</c>, <c>events/overheated</c>, or <c>forms</c> for Thing-level forms.
+    /// </summary>
+    public string Path { get; set; }
+
+    /// <summary>
+    /// False when the affordance is not a JSON object or its <c>forms</c> member is missing,
+    /// not an array, or empty (W3C WoT TD 1.1 makes <c>forms</c> mandatory, <c>minItems: 1</c>).
+    /// Thing-level <c>forms</c> are optional, but when present they follow the same rule.
+    /// </summary>
+    public bool HasForms { get; set; }
+
+    /// <summary>One entry per form; <c>null</c> when the form is not an object with a string <c>href</c>.</summary>
+    public List<string> Hrefs { get; set; } = new();
 }
 
 /// <summary>
@@ -137,39 +165,16 @@ internal static class ThingDescriptionParser
         }
 
         string baseUri = null;
-        if (root.TryGetProperty("base", out var baseElement) && baseElement.ValueKind == JsonValueKind.String)
+        bool hasInvalidBase = false;
+        if (root.TryGetProperty("base", out var baseElement))
         {
-            var b = baseElement.GetString();
-            if (!string.IsNullOrWhiteSpace(b))
+            if (baseElement.ValueKind == JsonValueKind.String)
             {
-                baseUri = b;
+                baseUri = baseElement.GetString();
             }
-        }
-
-        var contexts = new List<string>();
-        if (root.TryGetProperty("@context", out var contextElement))
-        {
-            if (contextElement.ValueKind == JsonValueKind.String)
+            else
             {
-                var s = contextElement.GetString();
-                if (!string.IsNullOrWhiteSpace(s))
-                {
-                    contexts.Add(s);
-                }
-            }
-            else if (contextElement.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in contextElement.EnumerateArray())
-                {
-                    if (item.ValueKind == JsonValueKind.String)
-                    {
-                        var s = item.GetString();
-                        if (!string.IsNullOrWhiteSpace(s))
-                        {
-                            contexts.Add(s);
-                        }
-                    }
-                }
+                hasInvalidBase = true;
             }
         }
 
@@ -272,14 +277,70 @@ internal static class ThingDescriptionParser
             }
         }
 
+        var forms = new List<ThingFormsInfo>();
+        CollectAffordanceForms(root, "properties", forms);
+        CollectAffordanceForms(root, "actions", forms);
+        CollectAffordanceForms(root, "events", forms);
+
+        // Thing-level forms (readallproperties etc.) are optional; when present they must be a
+        // non-empty array like affordance forms (TD 1.1 minItems: 1).
+        if (root.TryGetProperty("forms", out var thingFormsElement))
+        {
+            forms.Add(ParseForms("forms", thingFormsElement));
+        }
+
         return new ThingDescriptionInfo
         {
             Name = assetName,
-            Contexts = contexts,
             Base = baseUri,
+            HasInvalidBase = hasInvalidBase,
             Properties = properties,
             Actions = actions,
+            Forms = forms,
         };
+    }
+
+    private static void CollectAffordanceForms(JsonElement root, string section, List<ThingFormsInfo> forms)
+    {
+        if (!root.TryGetProperty(section, out var sectionElement) || sectionElement.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        foreach (var affordance in sectionElement.EnumerateObject())
+        {
+            var path = section + "/" + affordance.Name;
+            if (affordance.Value.ValueKind != JsonValueKind.Object ||
+                !affordance.Value.TryGetProperty("forms", out var formsElement))
+            {
+                forms.Add(new ThingFormsInfo { Path = path, HasForms = false });
+                continue;
+            }
+
+            forms.Add(ParseForms(path, formsElement));
+        }
+    }
+
+    private static ThingFormsInfo ParseForms(string path, JsonElement formsElement)
+    {
+        var info = new ThingFormsInfo { Path = path };
+        if (formsElement.ValueKind != JsonValueKind.Array)
+        {
+            return info;
+        }
+
+        foreach (var form in formsElement.EnumerateArray())
+        {
+            info.Hrefs.Add(
+                form.ValueKind == JsonValueKind.Object &&
+                form.TryGetProperty("href", out var hrefElement) &&
+                hrefElement.ValueKind == JsonValueKind.String
+                    ? hrefElement.GetString()
+                    : null);
+        }
+
+        info.HasForms = info.Hrefs.Count > 0;
+        return info;
     }
 
     /// <summary>

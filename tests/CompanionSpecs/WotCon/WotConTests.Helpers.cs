@@ -204,6 +204,14 @@ public partial class WotConTests
         outputs[0].TryGetValue(out NodeId assetId).Should().BeTrue();
         assetId.IsNull.Should().BeFalse();
 
+        return (assetId, await ResolveWoTFileAsync(assetId).ConfigureAwait(false));
+    }
+
+    /// <summary>
+    /// Resolves the per-asset WoTFile child of <paramref name="assetId"/> via TranslateBrowsePathsToNodeIds.
+    /// </summary>
+    private async Task<NodeId> ResolveWoTFileAsync(NodeId assetId)
+    {
         var browsePath = new BrowsePath
         {
             StartingNode = assetId,
@@ -233,6 +241,6 @@ public partial class WotConTests
         bp.Targets.ToArray().Should().ContainSingle("asset must have exactly one WoTFile child");
         var fileId = ExpandedNodeId.ToNodeId(bp.Targets[0].TargetId, Session.NamespaceUris);
         fileId.IsNull.Should().BeFalse("WoTFile child must resolve to a real NodeId");
-        return (assetId, fileId);
+        return fileId;
     }
 }

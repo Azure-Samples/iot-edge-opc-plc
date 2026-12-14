@@ -214,12 +214,13 @@ public class WotConModelChangeEventTests : SubscriptionTestsBase
     private async Task UploadThingDescriptionAsync(NodeId fileId, params string[] propertyNames)
     {
         string properties = string.Join(", ", propertyNames.Select(name => $$"""
-            "{{name}}": { "type": "integer" }
+            "{{name}}": { "type": "integer", "forms": [{ "href": "{{name}}" }] }
             """));
         string td = $$"""
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "ModelChangeThing",
+              "base": "opcplc-sim://model-change-thing.invalid/",
               "properties": { {{properties}} }
             }
             """;
