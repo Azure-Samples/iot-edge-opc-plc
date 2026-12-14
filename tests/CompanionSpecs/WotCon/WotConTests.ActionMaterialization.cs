@@ -25,11 +25,13 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Lamp",
+              "base": "opcplc-sim://lamp.invalid/",
               "actions": {
-                "toggle": { "description": "Toggle the lamp" },
+                "toggle": { "description": "Toggle the lamp", "forms": [{ "href": "actions/toggle" }] },
                 "fade": {
                   "input":  { "type": "object", "properties": { "brightness": { "type": "integer" }, "duration": { "type": "number" } } },
-                  "output": { "type": "object", "properties": { "success": { "type": "boolean" } } }
+                  "output": { "type": "object", "properties": { "success": { "type": "boolean" } } },
+                  "forms": [{ "href": "actions/fade" }]
                 }
               }
             }
@@ -50,10 +52,12 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Lamp",
+              "base": "opcplc-sim://lamp.invalid/",
               "actions": {
                 "fade": {
                   "input":  { "type": "object", "properties": { "brightness": { "type": "integer" }, "duration": { "type": "number" } } },
-                  "output": { "type": "object", "properties": { "success": { "type": "boolean" } } }
+                  "output": { "type": "object", "properties": { "success": { "type": "boolean" } } },
+                  "forms": [{ "href": "actions/fade" }]
                 }
               }
             }
@@ -83,10 +87,12 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Lamp",
+              "base": "opcplc-sim://lamp.invalid/",
               "actions": {
                 "fade": {
                   "input":  { "type": "object", "properties": { "brightness": { "type": "integer" } } },
-                  "output": { "type": "object", "properties": { "success": { "type": "boolean" }, "ticks": { "type": "integer" } } }
+                  "output": { "type": "object", "properties": { "success": { "type": "boolean" }, "ticks": { "type": "integer" } } },
+                  "forms": [{ "href": "actions/fade" }]
                 }
               }
             }
@@ -120,7 +126,8 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Int64Actions",
-              "actions": { "count": { "input": {{schema}}, "output": {{schema}} } }
+              "base": "opcplc-sim://int64-actions.invalid/",
+              "actions": { "count": { "input": {{schema}}, "output": {{schema}}, "forms": [{ "href": "count" }] } }
             }
             """;
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
@@ -160,7 +167,8 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "First",
-              "actions": { "alpha": { } }
+              "base": "opcplc-sim://replace-actions.invalid/",
+              "actions": { "alpha": { "forms": [{ "href": "alpha" }] } }
             }
             """;
         await UploadAndFinalizeTdAsync(fileId, firstTd).ConfigureAwait(false);
@@ -172,7 +180,8 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Second",
-              "actions": { "beta": { } }
+              "base": "opcplc-sim://replace-actions.invalid/",
+              "actions": { "beta": { "forms": [{ "href": "beta" }] } }
             }
             """;
         await UploadAndFinalizeTdAsync(fileId, secondTd).ConfigureAwait(false);

@@ -27,8 +27,9 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Sensor",
+              "base": "opcplc-sim://sensor.invalid/",
               "properties": {
-                "temperature": { "type": "number" }
+                "temperature": { "type": "number", "forms": [{ "href": "temperature" }] }
               }
             }
             """;
@@ -47,8 +48,9 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Lamp",
+              "base": "opcplc-sim://lamp.invalid/",
               "actions": {
-                "toggle": {}
+                "toggle": { "forms": [{ "href": "toggle" }] }
               }
             }
             """;

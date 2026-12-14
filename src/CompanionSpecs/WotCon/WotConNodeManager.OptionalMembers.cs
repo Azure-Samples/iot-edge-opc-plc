@@ -9,6 +9,7 @@ using Opc.Ua.Server;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 
 /// <summary>
 /// Materializes the optional members of <c>WoTAssetConnectionManagementType</c> (i=1) on
@@ -17,9 +18,9 @@ using System.Linq;
 /// carry modelling rule <c>Optional</c> (i=80), so clients calling them today hit
 /// <c>Bad_NodeIdUnknown</c> instead of a meaningful reply.
 /// <para>
-/// <c>SupportedWoTBindings</c> advertises the bindings catalog (see
+/// <c>SupportedWoTBindings</c> advertises the mock bindings registry (see
 /// <see cref="WotConBindings"/>) and <see cref="ValidateThingDescriptionBindings"/> is
-/// consulted at upload time to reject TDs that reference an unsupported binding.
+/// consulted at upload time to reject TDs whose form hrefs use a protocol outside it.
 /// <c>DiscoverAssets</c>, <c>CreateAssetForEndpoint</c>, and <c>ConnectionTest</c> are
 /// implemented (mock); <c>Configuration/License</c> surfaces the simulator's SPDX
 /// identifier.
@@ -51,6 +52,12 @@ public partial class WotConNodeManager
     // SPDX short identifier for the OPC PLC simulator's license (LICENSE in repo root).
     // Surfaced verbatim via Configuration/License per OPC 10100-1 §6.3.7.
     internal const string ServerLicenseSpdx = "MIT";
+
+    // ConnectionTest (§6.3.6) Status output values.
+    internal const string ConnectionTestSimulated = "Simulated";
+    internal const string ConnectionTestUnreachable = "Unreachable";
+    internal const string ConnectionTestUnsupportedProtocol = "UnsupportedProtocol";
+    internal const string ConnectionTestInvalidEndpoint = "InvalidEndpoint";
 
     /// <summary>
     /// Maps the type-side method NodeIds of the optional management members (i=41 / i=49 /
@@ -306,13 +313,19 @@ public partial class WotConNodeManager
     }
 
     /// <summary>
-    /// OPC 10100-1 §6.3.5: create an asset and stamp the supplied <c>AssetEndpoint</c>
-    /// onto it in a single call. Equivalent to <c>CreateAsset(AssetName)</c> followed by
-    /// an upload of a TD whose top-level <c>base</c> equals <paramref name="AssetEndpoint"
-    /// /> — but skips the FileType round-trip for the endpoint-first onboarding flow.
-    /// The per-asset <c>WoTAssetFileType</c> instance is still wired, so a later TD
-    /// upload can populate Properties / Actions; if that TD carries a different
-    /// <c>base</c>, it wins (TD is the authoritative source of the model).
+    /// OPC 10100-1 §6.3.5: create an asset for an endpoint in a single call. The endpoint's
+    /// URI scheme selects the mock binding (see <see cref="WotConBindings"/>), and the
+    /// binding's sample Thing Description is materialized with <c>base</c> = endpoint and
+    /// <c>title</c> = AssetName. The asset therefore immediately exposes simulated
+    /// variables, lists its endpoint via <c>DiscoverAssets</c>, and its TD can be read back
+    /// through <c>WoTFile.Open(Read)</c> (§6.3.1.1 onboarding flow). A later TD upload
+    /// replaces the sample.
+    /// <list type="bullet">
+    /// <item><description>Endpoint without a URI scheme: <c>Bad_InvalidArgument</c>.</description></item>
+    /// <item><description>Scheme no binding serves: <c>Bad_NotSupported</c>.</description></item>
+    /// <item><description>Unreachable binding: <c>Bad_NotFound</c>.</description></item>
+    /// <item><description>Duplicate AssetName: <c>Bad_BrowseNameDuplicated</c> (§6.3.2).</description></item>
+    /// </list>
     /// </summary>
     private ServiceResult OnCreateAssetForEndpoint(
         ISystemContext context,
@@ -335,32 +348,75 @@ public partial class WotConNodeManager
             return new ServiceResult(StatusCodes.BadBrowseNameInvalid, "AssetName cannot be empty");
         }
 
-        if (string.IsNullOrWhiteSpace(endpoint))
+        if (string.IsNullOrWhiteSpace(endpoint) || !WotConBindings.TryGetScheme(endpoint, out var scheme))
         {
             // §6.3.5 doesn't define a status for this. Bad_InvalidArgument is the closest
-            // match — the method's whole point is the endpoint, so an empty one is a
-            // malformed request, not a missing optional argument.
-            return new ServiceResult(StatusCodes.BadInvalidArgument, "AssetEndpoint cannot be empty");
+            // match — the method's whole point is the endpoint, so an empty or scheme-less
+            // one is a malformed request, not a missing optional argument.
+            return new ServiceResult(StatusCodes.BadInvalidArgument,
+                $"AssetEndpoint '{endpoint}' must be an absolute URI.");
         }
 
-        var (result, assetId) = CreateAssetInternal(context, assetName, endpoint);
+        var binding = WotConBindings.FindByScheme(scheme);
+        if (binding == null)
+        {
+            return new ServiceResult(StatusCodes.BadNotSupported,
+                $"URI scheme '{scheme}' of '{endpoint}' is not served by any supported WoT binding. " +
+                $"Supported schemes: {WotConBindings.SupportedSchemesDisplay}.");
+        }
+
+        if (!binding.Reachable)
+        {
+            return new ServiceResult(StatusCodes.BadNotFound, $"The asset at '{endpoint}' was not found on the network.");
+        }
+
+        string json = binding.RenderSampleThingDescription(assetName, endpoint);
+        var parsed = ThingDescriptionParser.Parse(json, _logger);
+        var validation = ValidateThingDescriptionBindings(parsed);
+        if (ServiceResult.IsBad(validation))
+        {
+            return validation;
+        }
+
+        var (result, asset) = CreateAssetInternal(context, assetName);
         if (ServiceResult.IsBad(result))
         {
             return result;
         }
 
-        outputArguments[0] = assetId;
+        var fileNode = FindPredefinedNode<FileState>(asset.FileNodeId);
+        var (applyResult, _) = fileNode == null
+            ? (new ServiceResult(StatusCodes.BadInternalError, "Asset WoTFile node not found."), false)
+            : ApplyThingDescription(asset, fileNode, json, parsed, Encoding.UTF8.GetByteCount(json));
+        if (ServiceResult.IsBad(applyResult))
+        {
+            _logger?.LogWarning(
+                "[WotCon] CreateAssetForEndpoint '{AssetName}': sample TD for binding '{Binding}' failed ({Status}); rolling back",
+                assetName, binding.Name, applyResult.StatusCode);
+            DeleteAssetInternal(context, asset.AssetId);
+            return applyResult;
+        }
+
+        _logger?.LogInformation(
+            "[WotCon] CreateAssetForEndpoint '{AssetName}' endpoint={Endpoint}: materialized '{Binding}' sample TD",
+            assetName, endpoint, binding.Name);
+        outputArguments[0] = asset.AssetId;
         return ServiceResult.Good;
     }
 
     /// <summary>
-    /// OPC 10100-1 §6.3.6: probe whether an <c>AssetEndpoint</c> is reachable. The
-    /// simulator never opens a southbound connection, so reachability collapses to
-    /// "is this endpoint registered with any asset?". Returns
-    /// <c>(Success=true, Status="Simulated")</c> on a hit and
-    /// <c>(Success=false, Status="UnknownEndpoint")</c> otherwise; the method itself
-    /// returns <c>Good</c> because the outcome travels on the output arguments — the
-    /// spec defines no failure StatusCodes for this method.
+    /// OPC 10100-1 §6.3.6: probe whether an <c>AssetEndpoint</c> is reachable. The simulator
+    /// never opens a southbound connection, so reachability is decided by the endpoint's URI
+    /// scheme alone, consistently with <c>CreateAssetForEndpoint</c>; whether an asset is
+    /// registered for the endpoint does not matter. The method itself returns <c>Good</c>
+    /// because the outcome travels on the output arguments; the spec defines no failure
+    /// StatusCodes for it.
+    /// <list type="bullet">
+    /// <item><description>Scheme of a reachable mock binding: <c>(true, "Simulated")</c>.</description></item>
+    /// <item><description>Scheme of the unreachable simulator binding: <c>(false, "Unreachable")</c>.</description></item>
+    /// <item><description>Scheme no binding serves: <c>(false, "UnsupportedProtocol")</c>.</description></item>
+    /// <item><description>Endpoint without a URI scheme: <c>(false, "InvalidEndpoint")</c>.</description></item>
+    /// </list>
     /// </summary>
     private ServiceResult OnConnectionTest(
         ISystemContext context,
@@ -380,60 +436,127 @@ public partial class WotConNodeManager
             return new ServiceResult(StatusCodes.BadInvalidArgument, "AssetEndpoint cannot be empty");
         }
 
-        var known = false;
-        foreach (var asset in _assets.Values)
-        {
-            if (string.Equals(asset.AssetEndpoint, endpoint, StringComparison.Ordinal))
-            {
-                known = true;
-                break;
-            }
-        }
+        var binding = WotConBindings.TryGetScheme(endpoint, out var scheme)
+            ? WotConBindings.FindByScheme(scheme)
+            : null;
+        string status = scheme == null
+            ? ConnectionTestInvalidEndpoint
+            : binding == null
+                ? ConnectionTestUnsupportedProtocol
+                : binding.Reachable
+                    ? ConnectionTestSimulated
+                    : ConnectionTestUnreachable;
+        bool success = string.Equals(status, ConnectionTestSimulated, StringComparison.Ordinal);
 
-        outputArguments[0] = known;
-        outputArguments[1] = known ? "Simulated" : "UnknownEndpoint";
-        _logger?.LogDebug("[WotCon] ConnectionTest endpoint='{Endpoint}' known={Known}", endpoint, known);
+        outputArguments[0] = success;
+        outputArguments[1] = status;
+        _logger?.LogDebug("[WotCon] ConnectionTest endpoint='{Endpoint}' success={Success} status={Status}",
+            endpoint, success, status);
         return ServiceResult.Good;
     }
 
     /// <summary>
-    /// Walks the TD's <c>@context</c> (OPC 10100-1 §6.3.1), treats any entry that
-    /// exact-matches an URI in <see cref="WotConBindings.KnownBindings"/> as a binding
-    /// declaration, and rejects those not in <see cref="WotConBindings.SupportedBindings"/>.
-    /// URIs unrecognised as bindings (W3C TD base context, semantic vocabularies, vendor
-    /// extensions we don't model) are ignored so unrelated TDs keep round-tripping.
-    /// Returns <c>Bad_NotSupported</c> with a diagnostic message naming the offending URI.
+    /// Validates the protocol bindings a TD uses (OPC 10100-1 §6.3.1 / §6.3.10.2). Per W3C
+    /// WoT TD 1.1 every property, action and event carries a non-empty <c>forms</c> array
+    /// and every form an <c>href</c>; the protocol is the URI scheme of each href resolved
+    /// against the TD <c>base</c>. A relative reference inherits the base scheme
+    /// (RFC 3986 §5.2), so resolution reduces to scheme inheritance. The <c>base</c> itself
+    /// is the asset endpoint and is checked the same way. <c>@context</c> only adds
+    /// vocabulary and is not consulted.
+    /// <list type="bullet">
+    /// <item><description>Missing or empty <c>forms</c> (also Thing-level <c>forms</c> when
+    /// present), a form without <c>href</c>, a relative href without <c>base</c>, or a
+    /// <c>base</c> that is not a string holding an absolute URI (including blank strings):
+    /// <c>Bad_DecodingError</c>.</description></item>
+    /// <item><description>A scheme no mock binding serves: <c>Bad_NotSupported</c>.</description></item>
+    /// <item><description>A scheme of an unreachable binding: <c>Bad_NotFound</c> ("asset was
+    /// not found on the network").</description></item>
+    /// </list>
+    /// A TD without properties, actions or events passes as long as its <c>base</c> is valid.
     /// </summary>
     internal ServiceResult ValidateThingDescriptionBindings(ThingDescriptionInfo td)
     {
-        if (td?.Contexts == null)
+        if (td.HasInvalidBase)
         {
-            return ServiceResult.Good;
+            return RejectThingDescription(
+                StatusCodes.BadDecodingError,
+                "Thing Description 'base' must be a string holding an absolute URI.");
         }
 
-        foreach (var ctx in td.Contexts)
+        var uris = new List<(string Uri, string Scheme)>();
+        string baseScheme = null;
+        if (td.Base != null)
         {
-            if (string.IsNullOrEmpty(ctx))
+            if (!WotConBindings.TryGetScheme(td.Base, out baseScheme))
             {
-                continue;
+                return RejectThingDescription(
+                    StatusCodes.BadDecodingError,
+                    $"Thing Description 'base' '{td.Base}' is not an absolute URI.");
             }
 
-            if (!WotConBindings.KnownBindings.Contains(ctx))
+            uris.Add((td.Base, baseScheme));
+        }
+
+        foreach (var affordance in td.Forms)
+        {
+            if (!affordance.HasForms)
             {
-                continue;
+                return RejectThingDescription(
+                    StatusCodes.BadDecodingError,
+                    $"'{affordance.Path}' must declare a non-empty 'forms' array.");
             }
 
-            if (Array.IndexOf(WotConBindings.SupportedBindings, ctx) < 0)
+            for (int i = 0; i < affordance.Hrefs.Count; i++)
             {
-                _logger?.LogWarning(
-                    "[WotCon] TD references unsupported binding '{Binding}'. Supported: {Supported}",
-                    ctx, string.Join(", ", WotConBindings.SupportedBindings));
-                return new ServiceResult(
+                var href = affordance.Hrefs[i];
+                if (href == null)
+                {
+                    return RejectThingDescription(
+                        StatusCodes.BadDecodingError,
+                        $"Form {i} of '{affordance.Path}' is missing a string 'href'.");
+                }
+
+                if (WotConBindings.TryGetScheme(href, out var scheme))
+                {
+                    uris.Add((href, scheme));
+                }
+                else if (baseScheme == null)
+                {
+                    return RejectThingDescription(
+                        StatusCodes.BadDecodingError,
+                        $"Form {i} of '{affordance.Path}' has relative href '{href}' but the Thing Description has no 'base'.");
+                }
+            }
+        }
+
+        foreach (var (uri, scheme) in uris)
+        {
+            if (WotConBindings.FindByScheme(scheme) == null)
+            {
+                return RejectThingDescription(
                     StatusCodes.BadNotSupported,
-                    $"WoT binding '{ctx}' is not supported by this server. Supported bindings: {string.Join(", ", WotConBindings.SupportedBindings)}.");
+                    $"URI scheme '{scheme}' of '{uri}' is not served by any supported WoT binding. " +
+                    $"Supported schemes: {WotConBindings.SupportedSchemesDisplay}.");
+            }
+        }
+
+        foreach (var (uri, scheme) in uris)
+        {
+            if (!WotConBindings.FindByScheme(scheme).Reachable)
+            {
+                return RejectThingDescription(
+                    StatusCodes.BadNotFound,
+                    $"The asset at '{uri}' was not found on the network.");
             }
         }
 
         return ServiceResult.Good;
+    }
+
+    private ServiceResult RejectThingDescription(uint statusCode, string message)
+    {
+        _logger?.LogWarning("[WotCon] Thing Description rejected ({StatusCode}): {Message}",
+            new StatusCode(statusCode).SymbolicId, message);
+        return new ServiceResult(statusCode, message);
     }
 }
