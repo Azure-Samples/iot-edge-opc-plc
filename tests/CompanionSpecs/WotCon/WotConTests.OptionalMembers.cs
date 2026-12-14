@@ -145,6 +145,45 @@ public partial class WotConTests
     }
 
     [Test]
+    public async Task CreateAssetForEndpoint_MaterializationFailure_RollsBackAndAllowsRetry()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var assetName = "CreateAFERollback_" + suffix;
+        var endpoint = $"opcplc-sim://rollback-{suffix}.invalid/";
+        var timeout = TimeSpan.FromSeconds(30);
+
+        OpcPlc.CompanionSpecs.WotCon.WotConNodeManager.MaterializationFaultInjector = name =>
+        {
+            if (name == assetName)
+            {
+                throw new InvalidOperationException("injected materialization failure");
+            }
+        };
+        try
+        {
+            // The timeout turns a deadlock between the rollback and the mutation gate into a test failure.
+            var (failedStatus, _) = await CallCreateAssetForEndpointAsync(assetName, endpoint)
+                .WaitAsync(timeout).ConfigureAwait(false);
+            failedStatus.Should().Be(StatusCodes.BadInternalError);
+        }
+        finally
+        {
+            OpcPlc.CompanionSpecs.WotCon.WotConNodeManager.MaterializationFaultInjector = null;
+        }
+
+        var (assets, _) = await BrowseManagedAssetsAsync().ConfigureAwait(false);
+        assets.Should().NotContain(r => r.BrowseName.Name == assetName, "the failed create must be rolled back");
+        (await CallDiscoverAssetsAsync().ConfigureAwait(false)).Should().NotContain(endpoint);
+
+        var (retryStatus, outputs) = await CallCreateAssetForEndpointAsync(assetName, endpoint)
+            .WaitAsync(timeout).ConfigureAwait(false);
+        StatusCode.IsGood(retryStatus).Should().BeTrue("a retry with the same name must succeed, got {0}", retryStatus);
+        (await BrowseAssetVariableChildrenAsync(outputs[0].GetNodeId()).ConfigureAwait(false))
+            .Select(r => r.BrowseName.Name).Should().Contain("temperature");
+        (await CallDiscoverAssetsAsync().ConfigureAwait(false)).Should().Contain(endpoint);
+    }
+
+    [Test]
     public async Task CreateAssetForEndpoint_DuplicateName_ReturnsBadBrowseNameDuplicated()
     {
         var suffix = Guid.NewGuid().ToString("N")[..8];
