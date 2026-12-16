@@ -18,6 +18,7 @@ public partial class ComplexTypeBoilerPluginNode(TimeService timeService, ILogge
 {
     private PlcNodeManager _plcNodeManager;
     private BaseDataVariableState _boilerStatus;
+    private BaseDataVariableState _pressure;
     private OpcPlc.ITimer _nodeGenerator;
     private readonly object _valueLock = new();
 
@@ -74,6 +75,8 @@ public partial class ComplexTypeBoilerPluginNode(TimeService timeService, ILogge
 
         _boilerStatus = _plcNodeManager.FindPredefinedNode<BaseDataVariableState>(ExpandedNodeId.ToNodeId(RuntimeModelIds.Boiler1.VariableIds.Boiler1_BoilerStatus, _plcNodeManager.Server.NamespaceUris));
         AllowReadAndWrite(_boilerStatus);
+        _pressure = _plcNodeManager.FindPredefinedNode<BaseDataVariableState>(ExpandedNodeId.ToNodeId(
+            RuntimeModelIds.Boiler1.VariableIds.Boiler1_Pressure, _plcNodeManager.Server.NamespaceUris));
 
         // Put Boiler #2 into Boilers folder.
         // TODO: Find a better solution to avoid this dependency between boilers.
@@ -85,6 +88,7 @@ public partial class ComplexTypeBoilerPluginNode(TimeService timeService, ILogge
         Nodes = new List<NodeWithIntervals>
         {
             PluginNodesHelper.GetNodeWithIntervals(_boilerStatus.NodeId, _plcNodeManager),
+            PluginNodesHelper.GetNodeWithIntervals(_pressure.NodeId, _plcNodeManager),
         };
     }
 
@@ -146,6 +150,11 @@ public partial class ComplexTypeBoilerPluginNode(TimeService timeService, ILogge
 
         // Change complex value in one atomic step.
         PublishValue(newValue);
+
+        double pressure = _pressure.Value.GetDouble();
+        _pressure.Value = new Variant(pressure >= 160_000 ? 100_000d : pressure + 1_000);
+        _pressure.Timestamp = _timeService.UtcNow();
+        _pressure.ClearChangeMasks(_plcNodeManager.SystemContext, includeChildren: false);
     }
 
     private void AddMethods(NodeState methodsFolder)

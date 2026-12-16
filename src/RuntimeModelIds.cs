@@ -26,6 +26,7 @@ internal static class RuntimeModelIds
         internal static class VariableIds
         {
             public static readonly ExpandedNodeId Boiler1_BoilerStatus = new(15013, Namespaces.OpcPlcBoiler);
+            public static readonly ExpandedNodeId Boiler1_Pressure = new(20005, Namespaces.OpcPlcBoiler);
         }
     }
 
@@ -44,6 +45,8 @@ internal static class RuntimeModelIds
         internal static class Variables
         {
             public const uint Boilers_Boiler__2_AssetId = 6195;
+            public const uint Boilers_Boiler__2_Burner_FlameDetected = 20017;
+            public const uint Boilers_Boiler__2_Burner_Output = 20018;
             public const uint Boilers_Boiler__2_DeviceHealth = 6198;
             public const uint Boilers_Boiler__2_DeviceManual = 6199;
             public const uint Boilers_Boiler__2_ParameterSet_BaseTemperature = 6210;
