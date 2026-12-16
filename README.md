@@ -257,10 +257,15 @@ Features:
 - BoilerStatus is a complex type that shows: Temperature, Pressure and HeaterState
 - Method to turn heater on/off
 - When the heater is on, the bottom temperature increases by 1 degree/s, the top temperature is always 5 degrees less than the bottom one
-- Pressure is calculated as 100000 + bottom temperature
+- The `Pressure` field in `BoilerStatus` is 100000 plus the bottom temperature.
+- The separate `Pressure` component uses `BoilerPressureVariableType`. Its value increases
+  from 100000 to 160000 in steps of 1000 and then resets. Its `MaxPressure` property is 200000.
 
 ## Boiler #2 derived from the Device Information (DI) companion spec
 Adds a configurable boiler that exposes DI properties such as AssetId (ITagNameplate, IVendorNameplate) and DeviceHealth.
+
+The `Burner` component uses `BurnerType`. `FlameDetected` shows the heater state.
+`Output` shows the heat demand as a percentage. It is zero when the heater is off.
 
 Features:
 - Configure and expose: BaseTemperature, TargetTemperature, TemperatureChangeSpeed, CurrentTemperature, HeaterState, Overheated, OverheatThresholdTemperature

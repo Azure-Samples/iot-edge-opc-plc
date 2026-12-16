@@ -12,3 +12,9 @@ BoilerTemperatureType,15001,DataType
 BoilerTemperatureType_Encoding_DefaultBinary,15004,Object
 BoilerTemperatureType_Encoding_DefaultJson,15012,Object
 BoilerTemperatureType_Encoding_DefaultXml,15008,Object
+BoilerPressureVariableType,20001,VariableType
+BoilerPressureVariableType_MaxPressure,20002,Variable
+Boiler1Type_Pressure,20003,Variable
+Boiler1Type_Pressure_MaxPressure,20004,Variable
+Boiler1_Pressure,20005,Variable
+Boiler1_Pressure_MaxPressure,20006,Variable

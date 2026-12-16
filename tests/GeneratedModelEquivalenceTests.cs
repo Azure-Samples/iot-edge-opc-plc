@@ -1078,6 +1078,14 @@ public partial class GeneratedModelEquivalenceTests
         var actualChildren = new List<BaseInstanceState>();
         expected.GetChildren(context, expectedChildren);
         actual.GetChildren(context, actualChildren);
+        if (actual is BoilerModel2.Boiler2State)
+        {
+            // The retained initializer predates the mandatory Burner component.
+            var burner = actualChildren.Single(child => child.BrowseName == new QualifiedName("Burner", 1));
+            burner.TypeDefinitionId.Should().Be(new NodeId(20010, 1));
+            actualChildren.Remove(burner);
+        }
+
         expectedChildren.RemoveAll(child => IsApprovedTypeOnlyDeclaration(context, path, child.NodeId) &&
             !actualChildren.Any(actualChild => actualChild.BrowseName == child.BrowseName));
         foreach (BaseInstanceState child in expectedChildren)
@@ -1322,7 +1330,7 @@ public partial class GeneratedModelEquivalenceTests
             retained.Name.LocalName.Should().Be("UA" + row[2], row[0]);
             count++;
         }
-        count.Should().Be(14);
+        count.Should().Be(20);
     }
 
     [TestCase("BoilerModel2", typeof(BoilerModel2.Objects), OpcPlc.Namespaces.OpcPlcBoiler)]
