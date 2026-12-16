@@ -1,17 +1,35 @@
 namespace OpcPlc.CompanionSpecs.DI;
 
+using Microsoft.Extensions.Logging;
 using Opc.Ua;
+using Opc.Ua.Export;
 using Opc.Ua.Server;
+using OpcPlc.Helpers;
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
-using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 
 /// <summary>
 /// Node manager for a server that exposes the Device Information (DI) companion spec.
 /// https://opcfoundation.org/developer-tools/documents/view/197
 /// </summary>
-public sealed class DiNodeManager : CustomNodeManager2
+public sealed class DiNodeManager : AsyncCustomNodeManager
 {
+    internal const string NodeSetXmlRelativePath = "CompanionSpecs/DI/Opc.Ua.DI.NodeSet2.xml";
+
+    public override async ValueTask CreateAddressSpaceAsync(
+        IDictionary<NodeId, IList<IReference>> externalReferences, CancellationToken cancellationToken = default)
+    {
+        var logger = Server.Telemetry.CreateLogger<DiNodeManager>();
+        var stopwatch = Stopwatch.StartNew();
+        logger.LogInformation("Creating DI address space");
+        await base.CreateAddressSpaceAsync(externalReferences, cancellationToken).ConfigureAwait(false);
+        logger.LogInformation("DI address space created in {ElapsedMilliseconds} ms", stopwatch.ElapsedMilliseconds);
+    }
+
     /// <summary>
     /// Initializes a new instance of the <see cref="DiNodeManager"/> class.
     /// </summary>
@@ -29,22 +47,15 @@ public sealed class DiNodeManager : CustomNodeManager2
     /// <summary>
     /// Loads a node set from a file or resource and adds them to the set of predefined nodes.
     /// </summary>
-    protected override NodeStateCollection LoadPredefinedNodes(ISystemContext context)
+    protected override ValueTask<NodeStateCollection> LoadPredefinedNodesAsync(
+        ISystemContext context, CancellationToken cancellationToken = default)
     {
-        var uanodesPath = "CompanionSpecs/DI/Opc.Ua.DI.PredefinedNodes.uanodes";
-        var snapLocation = Environment.GetEnvironmentVariable("SNAP");
-        if (!string.IsNullOrWhiteSpace(snapLocation))
-        {
-            // Application running as a snap
-            uanodesPath = Path.Join(snapLocation, uanodesPath);
-        }
-
+        cancellationToken.ThrowIfCancellationRequested();
         var predefinedNodes = new NodeStateCollection();
-        predefinedNodes.LoadFromBinaryResource(context,
-            uanodesPath, // CopyToOutputDirectory -> PreserveNewest.
-            typeof(DiNodeManager).GetTypeInfo().Assembly,
-            updateTables: true);
+        var nodeSet = NodeSetXmlCache.Read(NodeSetXmlRelativePath);
+        nodeSet.Import(context, predefinedNodes);
 
-        return predefinedNodes;
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(predefinedNodes);
     }
 }

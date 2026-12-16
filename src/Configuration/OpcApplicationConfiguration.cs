@@ -74,10 +74,26 @@ public partial class OpcApplicationConfiguration
     /// </summary>
     public int ReverseConnectRejectTimeout { get; set; } = ReverseConnectServer.DefaultReverseConnectRejectTimeout;
 
-    /// <summary>
-    /// Maximum number of concurrent reverse connect sessions per client. 0 means unlimited.
-    /// </summary>
-    public int ReverseConnectMaxSessionCount { get; set; }
+    public ReverseConnectServerConfiguration CreateReverseConnectConfiguration()
+    {
+        if (ReverseConnectClientUrls is null || ReverseConnectClientUrls.Count == 0)
+        {
+            return null;
+        }
+
+        return new ReverseConnectServerConfiguration
+        {
+            ConnectInterval = ReverseConnectInterval,
+            ConnectTimeout = ReverseConnectTimeout,
+            RejectTimeout = ReverseConnectRejectTimeout,
+            Clients = ReverseConnectClientUrls.ToArrayOf(clientUrl => new ReverseConnectClient
+            {
+                EndpointUrl = clientUrl,
+                Timeout = ReverseConnectTimeout,
+                Enabled = true
+            })
+        };
+    }
 
     /// <summary>
     /// Set the max string length the OPC stack supports.

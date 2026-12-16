@@ -60,8 +60,118 @@ dotnet opcplc.dll --pn=50000 --at X509Store --autoaccept --sph --sn=5 --sr=10 --
 
 Note: Make sure that your OPC UA client uses security policy `Basic256Sha256` and message security mode `Sign & Encrypt` to connect.
 
+### Startup and readiness
+
+The HTTP server starts before OPC UA initialization on `--wp` / `--webport` (default `8080`),
+even without the stacklight or Publisher configuration options. Use `--wp=0` to disable HTTP.
+
+- `GET /ready` returns **503** while starting, restarting or stopping, and **200** only after
+  the OPC UA server and simulation have started.
+- `GET /healthz` returns **200** while the HTTP server is responding. This is a liveness
+  signal, not an OPC UA readiness check.
+
+The OPC UA listener on `--pn` (default `50000`) is opened only after the address space has
+been built and the server has entered the Running state, so clients connecting earlier get a
+refused connection (and retry) instead of `BadServerHalted`. A TCP probe on that port therefore
+shows that OPC UA sessions are accepted, but not that the simulation has started; prefer `/ready`.
+Scripts without HTTP access can wait for the `PLC simulation started` log line.
+
+Configure the following probes on the container in your Kubernetes Deployment or Helm
+chart (adjust the port if using `--wp`, and the startup budget for larger node sets):
+
+```yaml
+startupProbe:
+  httpGet:
+    path: /ready
+    port: 8080
+  periodSeconds: 2
+  failureThreshold: 150
+readinessProbe:
+  httpGet:
+    path: /ready
+    port: 8080
+  periodSeconds: 2
+  failureThreshold: 1
+livenessProbe:
+  httpGet:
+    path: /healthz
+    port: 8080
+  periodSeconds: 10
+```
+
+The startup probe allows up to five minutes for initialization without restarting a
+healthy but slow-starting process. Only mark a container ready after `/ready` succeeds.
+For local checks, use `curl --fail http://localhost:8080/ready`.
+
+Startup logs report elapsed milliseconds for OPC UA initialization
+(configuration, certificates and address space), simulation, and DI address-space creation (which precedes Fast
+node creation). Compare identical configurations on the same hardware when investigating
+stack-version regressions. Certificate validation remains enabled.
+In SDK-2 hosted startup, the SDK validates the application certificate once; PLC
+completes certificate reporting afterward. Certificate store contents are logged in the
+background after the server has started, so slow stores (for example Kubernetes secrets)
+do not delay readiness. Standalone configuration still validates
+its certificate before returning.
+
+### Faster Release startup
+
+Release publishes with an explicit runtime identifier use ReadyToRun to precompile the
+application and its dependencies, including the OPC UA stack. This reduces startup JIT
+work without postponing address-space creation or skipping certificate validation.
+The Release Dockerfile and RID-specific SDK container publishes use this configuration.
+Self-contained Release publishes, including the Release Dockerfile, additionally use composite
+ReadyToRun, which precompiles the application together with the bundled .NET runtime. This
+removes most remaining startup JIT work (about 20% faster to Running on one CPU) at the cost
+of a larger image (about 60 MB). Opt out with `-p:PublishReadyToRunComposite=false`.
+Debug builds and normal builds without a runtime identifier are unchanged.
+
+For a local Release deployment:
+
+```console
+dotnet publish src/opc-plc.csproj -c Release -r linux-x64 --self-contained true -o publish
+```
+
+Use the runtime identifier for your deployment architecture (for example, `linux-arm64`).
+ReadyToRun increases publish time and artifact size in exchange for faster startup.
+Do not set `DOTNET_ReadyToRun=0` in the deployed environment: it disables native images,
+including those supplied by the runtime. To opt out at publish time, pass
+`-p:PublishReadyToRun=false`.
+
+For startup comparisons, measure process launch to `Server - Enter Running state.`,
+not port availability. Keep the runtime, architecture, CPU allocation, certificate
+store and node configuration identical, and alternate baseline and optimized runs.
+Measure fresh-certificate startup separately from restarts with existing certificates.
+
+An SDK-2 comparison on the same .NET 10 runtime, pinned to one CPU, produced the
+following medians (five alternating measured runs after one warm-up per build).
+All builds used framework-dependent `linux-x64` Release publishes and the same existing
+directory certificate stores and sample nodes file. Node options were
+`--sn=25 --sr=10 --fn=100 --veryfastrate=1000 --gn=5 --ses --alm --wotcon --hb --pumps`.
+
+| Build | Process launch to Running | MasterNodeManager.Startup to Fast nodes |
+|---|---:|---:|
+| Unmodified `main` (`d8e1ea6`, SDK 1.5) | 2.935 s | 0.670 s |
+| Unmodified `preview` (`5794839`, SDK 2.0.1) | 4.505 s | 2.296 s |
+| SDK-2 preview with ReadyToRun and one certificate check | 2.099 s | 0.534 s |
+
+These are local restart measurements, not Kubernetes or fresh-certificate guarantees.
+The SDK-2 preview measurement uses the same SDK version and address space as the
+unmodified preview; it does not disable certificate validation or defer node creation.
+Process launch to simulation startup was also lower: 2.133 s for optimized preview,
+versus 4.548 s for unmodified preview and 2.944 s for main.
+
 ## User node configuration via JSON configuration file
 If the module (application) is started with the argument `--nodesfile` then the specified JSON configuration file is loaded.
+Configuration is read using .NET's built-in `System.Text.Json` serializer. Property names are case-insensitive;
+comments and trailing commas are accepted. Each node requires a non-null `NodeId`. Omitted `DataType`,
+`ValueRank`, and `AccessLevel` default to `Int32`, `-1`, and `CurrentReadOrWrite`, respectively.
+String node identifiers are preserved verbatim, including date-like strings. Scalar date values are
+converted only for nodes with `DataType` set to `DateTime`. File parsing and recursive node registration
+observe startup cancellation.
+Numeric scalar values are converted to their configured DataType without rounding integer JSON tokens.
+Fractional integers, out-of-range values, and non-finite floating-point values are rejected and logged.
+Scalar conversion also applies to scalar values with `ValueRank` set to `Any` (`-2`) or
+`ScalarOrOneDimension` (`-3`); one-dimensional arrays at these ranks use the configured array type.
 Nodes defined in the JSON file will be published by the server. This enables another OPC-UA client application to set the state/value of the node. Please note that nodes specified in the JSON file are NOT part of the simulation. They remain visible in an unchanged state until an OPC UA client changes their status.
 
 The following command shows how to use a configuration file on Windows:
@@ -318,7 +428,8 @@ Multiple clients are supported as a comma separated list:
 dotnet opcplc.dll --pn=50000 --autoaccept --rcc=opc.tcp://client1:65300,opc.tcp://client2:65300
 ```
 
-The timing can be tuned with `--rci` (interval between connection attempts), `--rctm` (timeout waiting for a response), `--rcrt` (delay before retrying after the client rejected the connection) and `--rcms` (maximum number of concurrent sessions per client).
+The timing can be tuned with `--rci` (interval between connection attempts), `--rctm` (timeout waiting for a response) and `--rcrt` (delay before retrying after the client rejected the connection).
+The `--rcms` / `--reverseconnectmaxsessioncount` option was removed because SDK 2.0.2 no longer supports per-client reverse-connect session limits. Use `--msec` / `--maxsessioncount` to limit total server sessions.
 
 Notes:
 - The client must be configured to accept reverse connections on the given endpoint URL and both applications must trust each other's certificate. Use `--autoaccept` and `--trustowncert` for testing.
@@ -345,8 +456,9 @@ The node starts with 1,001 samples spaced ten seconds apart, ending at startup t
 seconds, updates the current value, and retains the newest 2,000 samples in memory. Restarting the server resets history.
 The node exposes `Historizing`, history-read access, and historical configuration with sampling interval and archive start.
 
-Use `HistoryRead` with `ReadRawModifiedDetails` and explicitly set `IsReadModified=false` (the SDK defaults it to true).
-Raw reads support forward/reverse ranges, optional bounds, timestamp selection, and continuation points. Without bounds,
+Use `HistoryRead` with `ReadRawModifiedDetails` and explicitly set `IsReadModified=false`.
+Raw reads support forward/reverse ranges, optional bounds, `Source` / `Server` / `Both` timestamps, and continuation points.
+The 2.0 SDK rejects `Neither` timestamps for raw history reads. Without bounds,
 the ending timestamp is excluded, except when start and end are equal. Empty ranges return `Good_NoData`.
 Responses contain at most 100 values per node, or the smaller requested `NumValuesPerNode`. Continue with the returned
 token and unchanged request parameters in the same session; release unused tokens with `releaseContinuationPoints=true`.
@@ -398,12 +510,19 @@ as for raw data reads.
 | StartUpdateFastNodes | Start the increase of value of fast nodes      | fast nodes activated                           |
 
 ## NuGet
-- The OPC PLC build generates a NuGet package that can be used to add the OPC PLC server to your own project, e.g. for unit tests
-- Sample base class for unit tests: `./samples/OpcPlcBase.cs`
-- Sample unit test file that uses the base class: `./samples/OpcUaUnitTests.cs`
-- Sample NuGet config to consume a local package (needs to be next to the solution file): `./samples/nuget.config`
-- Sample project file that shows how to import the local OPC PLC nuget package: `./samples/OpcUaUnitTests.prj`
-- Note: The NuGet package is not published to NuGet.org
+The build generates a `Microsoft.IoTEdge.OpcPlc` NuGet package for embedding the server, for example in
+integration tests. It is not published to nuget.org.
+
+The runnable .NET 11 NUnit sample is [samples/OpcUaUnitTests.csproj](samples/OpcUaUnitTests.csproj), using
+[samples/OpcPlcBase.cs](samples/OpcPlcBase.cs) and [samples/OpcUaUnitTests.cs](samples/OpcUaUnitTests.cs).
+It starts and stops its own server asynchronously, uses isolated temporary PKI, and tests secure reads,
+writes, runtime types, restart, and packaged assets. Set `OpcPlcPackageVersion` to the exact version
+produced by your build. [samples/nuget.config.sample](samples/nuget.config.sample) supplies a local
+`packages` source alongside nuget.org.
+
+See the [clean package-consumer workflow](docs/opc-ua-v2-migration.md#package-consumer) for running the
+sample outside the repository against the actual package and its published output. Certificate
+auto-acceptance in this isolated sample is for tests only, not production trust configuration.
 
 ## Build
 Pull requests and pushes to `main` are built and tested by [GitHub Actions](.github/workflows/build.yml).
@@ -435,12 +554,46 @@ X.509 certificates:
 * Running as Linux Docker container using an X509Store for the application certificate, you need to use the Docker run option `-v x509certstores:/root/.dotnet/corefx/cryptography/x509stores` and the application option `--at X509Store`
 * When running in kubernetes context with certificates mounted as files, use option `--at FlatDirectory`. This enables the OPC UA server to consume both public key and private key certificates directly from the /app/pki/own/ path without expecting the `certs` and `private` subdirectories. Furthermore, certificates of type .crt and .key are accepted.
 * When running in kubernetes context and you want the certificate stores persisted as Kubernetes Secrets, use `--at KubernetesSecret`. Each configured store path is sanitized into its own secret name, for example `pki/own` becomes `pki-own` and `pki/trusted` becomes `pki-trusted`. Secret entries stay flat and are differentiated by file extension: certificates use `.der` or PEM-based `.crt`, private keys can use `.pfx` and, for the application certificate store, PEM-based `.pem` or `.key`, and CRLs use `.crl`. Use `--ksns <namespace>` to pin the namespace, or let the server auto-detect it in-cluster.
+  Certificate enumeration returns each thumbprint once, even when it appears under several Secret keys. PEM entries
+  are read by the OPC UA SDK reader, which examines at most 99 certificate blocks per entry.
+  Deleting a certificate removes all its copies, including deployment-seeded PEM entries.
+  PEM deletion removes only matching certificate blocks, preserving other content (including inline keys and
+  unrecognized blocks); a deletion that would change how the remaining content is read is refused.
+  Companion `.pfx`, `.pem`, and `.key` entries (extension case is ignored) are removed only when they belong to
+  the deleted certificate. A `.pfx` is judged by the certificates it holds private keys for, ignoring chain
+  certificates; a password-protected one is removed only if it is the store's own `<THUMBPRINT>.pfx`. A `.pem` or
+  `.key` key is kept while a surviving certificate with the same entry basename uses it. Unreadable or encrypted
+  material is otherwise preserved; warnings identify entries requiring manual cleanup.
+  As with the SDK directory store, deletion is permanent: when a failed GDS push is rolled back, the deleted
+  certificate is added back as `<THUMBPRINT>.der`, but deleted seeded entries and private keys are not restored.
+  For Secrets of type `kubernetes.io/tls`, deleted `tls.crt` or `tls.key` entries are retained as empty values
+  because Kubernetes requires both keys and does not allow changing the Secret type. Secret identity and metadata
+  are preserved. Empty values do not provide a usable TLS identity; use an `Opaque` Secret for general certificate stores.
 
 GDS push service support:
 
 * OPC PLC exposes the standard OPC UA Server Configuration methods used by GDS push (for example `CreateSigningRequest`, `GetRejectedList`, `UpdateCertificate`, and `ApplyChanges`).
 * Access to these methods follows OPC UA security requirements: use a secure endpoint (`Sign & Encrypt`) and administrator credentials. There are no built-in credentials: an admin account only exists when you supply one with `--au` / `--ac`.
-* GDS push works with `Directory`, `FlatDirectory`, and `KubernetesSecret` certificate store modes.
+* GDS push supports `Directory`, `FlatDirectory`, and `KubernetesSecret` certificate store modes.
+  SDK 2.0.1 supports custom-store certificate update and rotation as described in the
+  [migration notes](docs/opc-ua-v2-migration.md#connector-preview-1-regressions).
+* Regenerating a CSR key requires a nonce of at least 32 bytes. PLC supplies durable pending-key
+  storage for all three store modes, isolated from active application certificates.
+  `Directory` retains the SDK-compatible `pending/<scope-hash>` subdirectory,
+  `FlatDirectory` uses a sibling directory named `<own-path>.pending-<scope-hash>`, and
+  `KubernetesSecret` stores the pending key and its creation time as separate, scoped data entries
+  in the existing own-certificate Secret. The pending entries are not exposed as application
+  certificates. Preserve this storage across restarts and allow the PLC to list and update the
+  existing Secret; no additional Secret `create` permission is needed. A denied Secret read or write is
+  logged and reported to the OPC UA client as `BadUserAccessDenied`.
+  `UpdateCertificate` stages the signed certificate without consuming the key; successful activation
+  through `ApplyChanges` consumes it. Unused regenerated keys expire after 24 hours and are deleted
+  on the next pending-key access. Reopening the store, saving the same pending key again, or restoring
+  a claimed key after a failed activation does not extend its original lifetime. A new key replaces
+  the previous pending key for the same certificate group and type and starts a new lifetime.
+  Older Directory/FlatDirectory pending entries without creation metadata begin their 24-hour
+  lifetime on first access. Outstanding CSRs from previews that used a separate Kubernetes pending
+  Secret must be regenerated after upgrading; those legacy Secrets are not migrated or deleted.
 
 Short example (C# with OPC Foundation GDS client), assuming the server was started with
 `--au myadmin --ac <your-password>`:
@@ -489,6 +642,7 @@ dotnet opcplc.dll --at KubernetesSecret --ksns opcplc --ap pki/own --tp pki/trus
 User authentication:
 
 * Anonymous and X.509 certificate authentication are enabled by default. Username/password authentication is **disabled** by default and there are no built-in credentials.
+* Anonymous sessions have the same access as before OPC UA SDK 2.0.3: they can read, write and call methods. OPC PLC opts out of the SDK 2.0.3 hosting default that makes anonymous sessions read-only. Use `--daa` to disable anonymous access entirely.
 * To enable it, supply your own accounts: `--au`/`--ac` for the admin user (granted the SecurityAdmin/ConfigureAdmin roles, required for GDS push) and/or `--du`/`--dc` for a non-privileged user. Each username must be supplied together with its password.
 * The server refuses to start if all authentication mechanisms are disabled, i.e. `--daa` and `--dca` are set and no username/password credentials were supplied.
 * `--dua` suppresses username/password authentication even when credentials are configured.
@@ -645,10 +799,6 @@ Options:
                              the timeout in ms before retrying a reverse
                                connection that the client rejected.
                                Default: 60000
-      --rcms, --reverseconnectmaxsessioncount=VALUE
-                             the maximum number of concurrent reverse connect
-                               sessions per client. 0 means unlimited.
-                               Default: 0
       --rsha1, --rejectsha1  reject SHA1 signed certificates.
                                Default: False
       --mks, --mincertkeysize=VALUE
@@ -832,8 +982,9 @@ Options:
                              filename of the OPC Publisher configuration file
                                to write when using options sp/sph.
                                Default: pn.json
-      --wp, --webport=VALUE  web server port for hosting OPC Publisher
-                               configuration file.
+      --wp, --webport=VALUE  web server port for health endpoints, stacklight and
+                               OPC Publisher configuration file (0 disables
+                               HTTP).
                                Default: 8080
       --cdn, --certdnsnames=VALUE
                              add additional DNS names or IP addresses to this

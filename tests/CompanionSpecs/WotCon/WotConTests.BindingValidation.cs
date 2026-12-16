@@ -44,7 +44,7 @@ public partial class WotConTests
     {
         var status = await UploadTdAsync("InvalidForms_", td).ConfigureAwait(false);
 
-        status.Code.Should().Be(StatusCodes.BadDecodingError,
+        status.Should().Be(StatusCodes.BadDecodingError,
             "W3C WoT TD 1.1 makes forms and href mandatory and relative hrefs need a base");
     }
 
@@ -62,7 +62,7 @@ public partial class WotConTests
     {
         var status = await UploadTdAsync("UnsupportedScheme_", td).ConfigureAwait(false);
 
-        status.Code.Should().Be(StatusCodes.BadNotSupported,
+        status.Should().Be(StatusCodes.BadNotSupported,
             "a form href or base whose URI scheme no SupportedWoTBindings entry serves must be rejected");
     }
 
@@ -77,7 +77,7 @@ public partial class WotConTests
 
         var status = await UploadTdToFileAsync(fileId, td).ConfigureAwait(false);
 
-        status.Code.Should().Be(StatusCodes.BadNotFound,
+        status.Should().Be(StatusCodes.BadNotFound,
             "§6.3.10.2: the asset behind the unreachable simulator binding is not found on the network");
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().BeEmpty("a rejected TD is not stored");
         (await BrowseAssetVariableChildrenAsync(assetId).ConfigureAwait(false))
@@ -123,7 +123,7 @@ public partial class WotConTests
 
         var status = await UploadTdToFileAsync(fileId, """{"title":"T","base":""}""").ConfigureAwait(false);
 
-        status.Code.Should().Be(StatusCodes.BadDecodingError);
+        status.Should().Be(StatusCodes.BadDecodingError);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(td);
         (await CallDiscoverAssetsAsync().ConfigureAwait(false)).Should().Contain(endpoint);
     }
@@ -156,7 +156,7 @@ public partial class WotConTests
         var rejected = await UploadTdAsync("ThingForms_", """
             {"title":"T","base":"opcplc-sim://x/","forms":[{"href":"coap://x/all","op":"readallproperties"}]}
             """).ConfigureAwait(false);
-        rejected.Code.Should().Be(StatusCodes.BadNotSupported);
+        rejected.Should().Be(StatusCodes.BadNotSupported);
     }
 
     [Test]
@@ -250,7 +250,7 @@ public partial class WotConTests
         var (status, _) = await CallAsync(
             objectId: fileId,
             methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(handle) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(handle) }).ConfigureAwait(false);
         return status;
     }
 }

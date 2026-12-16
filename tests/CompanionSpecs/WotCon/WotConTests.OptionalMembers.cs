@@ -45,8 +45,8 @@ public partial class WotConTests
         StatusCode.IsGood(status).Should().BeTrue(
             "CreateAssetForEndpoint must succeed for fresh inputs (§6.3.5), got {0}", status);
         outputs.Should().ContainSingle("§6.3.5 declares a single AssetId output argument");
-        var assetId = outputs[0].Value as NodeId;
-        NodeId.IsNull(assetId).Should().BeFalse("AssetId output must be a non-null NodeId");
+        var assetId = outputs[0].GetNodeId();
+        assetId.IsNull.Should().BeFalse("AssetId output must be a non-null NodeId");
 
         // The binding's sample TD is materialized: simulated variables and the action exist
         // without a separate TD upload.
@@ -78,12 +78,12 @@ public partial class WotConTests
             isProperty: true).ConfigureAwait(false);
         var read = await Session.ReadAsync(
             null, 0, TimestampsToReturn.Neither,
-            new ReadValueIdCollection
+            new List<ReadValueId>
             {
                 new ReadValueId { NodeId = endpointPropId, AttributeId = Attributes.Value },
             },
             CancellationToken.None).ConfigureAwait(false);
-        read.Results[0].Value.Should().Be(endpoint, "AssetEndpoint Property must carry the supplied URI verbatim");
+        read.Results[0].WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be(endpoint, "AssetEndpoint Property must carry the supplied URI verbatim");
     }
 
     [Test]
@@ -93,7 +93,7 @@ public partial class WotConTests
         var (status, outputs) = await CallCreateAssetForEndpointAsync(
             "CreateAFEReplace_" + suffix, $"modbus+tcp://replace-{suffix}.invalid:502/1").ConfigureAwait(false);
         StatusCode.IsGood(status).Should().BeTrue("CreateAssetForEndpoint must succeed, got {0}", status);
-        var assetId = (NodeId)outputs[0].Value;
+        var assetId = outputs[0].GetNodeId();
         var fileId = await ResolveWoTFileAsync(assetId).ConfigureAwait(false);
 
         await UploadAndFinalizeTdAsync(fileId, $$"""
@@ -117,7 +117,7 @@ public partial class WotConTests
 
         var (status, _) = await CallCreateAssetForEndpointAsync(assetName, endpoint).ConfigureAwait(false);
 
-        status.Code.Should().Be(StatusCodes.BadInvalidArgument);
+        status.Should().Be(StatusCodes.BadInvalidArgument);
         await AssertAssetNameIsFreeAsync(assetName).ConfigureAwait(false);
     }
 
@@ -128,7 +128,7 @@ public partial class WotConTests
 
         var (status, _) = await CallCreateAssetForEndpointAsync(assetName, "coap://unsupported.invalid/").ConfigureAwait(false);
 
-        status.Code.Should().Be(StatusCodes.BadNotSupported,
+        status.Should().Be(StatusCodes.BadNotSupported,
             "no SupportedWoTBindings entry serves coap://, and there is no fallback to an empty asset");
         await AssertAssetNameIsFreeAsync(assetName).ConfigureAwait(false);
     }
@@ -140,8 +140,47 @@ public partial class WotConTests
 
         var (status, _) = await CallCreateAssetForEndpointAsync(assetName, "opcplc-unreachable://plc.invalid/").ConfigureAwait(false);
 
-        status.Code.Should().Be(StatusCodes.BadNotFound, "the unreachable simulator's asset is not found on the network");
+        status.Should().Be(StatusCodes.BadNotFound, "the unreachable simulator's asset is not found on the network");
         await AssertAssetNameIsFreeAsync(assetName).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task CreateAssetForEndpoint_MaterializationFailure_RollsBackAndAllowsRetry()
+    {
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var assetName = "CreateAFERollback_" + suffix;
+        var endpoint = $"opcplc-sim://rollback-{suffix}.invalid/";
+        var timeout = TimeSpan.FromSeconds(30);
+
+        OpcPlc.CompanionSpecs.WotCon.WotConNodeManager.MaterializationFaultInjector = name =>
+        {
+            if (name == assetName)
+            {
+                throw new InvalidOperationException("injected materialization failure");
+            }
+        };
+        try
+        {
+            // The timeout turns a deadlock between the rollback and the mutation gate into a test failure.
+            var (failedStatus, _) = await CallCreateAssetForEndpointAsync(assetName, endpoint)
+                .WaitAsync(timeout).ConfigureAwait(false);
+            failedStatus.Should().Be(StatusCodes.BadInternalError);
+        }
+        finally
+        {
+            OpcPlc.CompanionSpecs.WotCon.WotConNodeManager.MaterializationFaultInjector = null;
+        }
+
+        var (assets, _) = await BrowseManagedAssetsAsync().ConfigureAwait(false);
+        assets.Should().NotContain(r => r.BrowseName.Name == assetName, "the failed create must be rolled back");
+        (await CallDiscoverAssetsAsync().ConfigureAwait(false)).Should().NotContain(endpoint);
+
+        var (retryStatus, outputs) = await CallCreateAssetForEndpointAsync(assetName, endpoint)
+            .WaitAsync(timeout).ConfigureAwait(false);
+        StatusCode.IsGood(retryStatus).Should().BeTrue("a retry with the same name must succeed, got {0}", retryStatus);
+        (await BrowseAssetVariableChildrenAsync(outputs[0].GetNodeId()).ConfigureAwait(false))
+            .Select(r => r.BrowseName.Name).Should().Contain("temperature");
+        (await CallDiscoverAssetsAsync().ConfigureAwait(false)).Should().Contain(endpoint);
     }
 
     [Test]
@@ -153,7 +192,7 @@ public partial class WotConTests
         var (status1, _) = await CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(CreateAssetForEndpointTypeMethodId),
-            arguments: new VariantCollection
+            arguments: new List<Variant>
             {
                 new Variant(assetName),
                 new Variant($"opc.tcp://first-{suffix}.invalid:4840"),
@@ -163,12 +202,12 @@ public partial class WotConTests
         var (status2, _) = await CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(CreateAssetForEndpointTypeMethodId),
-            arguments: new VariantCollection
+            arguments: new List<Variant>
             {
                 new Variant(assetName),
                 new Variant($"opc.tcp://second-{suffix}.invalid:4840"),
             }).ConfigureAwait(false);
-        status2.Code.Should().Be(StatusCodes.BadBrowseNameDuplicated,
+        status2.Should().Be(StatusCodes.BadBrowseNameDuplicated,
             "§6.3.5 inherits the §6.3.2 duplicate-name rule — a second create with the same AssetName must fail, got {0}", status2);
     }
 
@@ -196,13 +235,13 @@ public partial class WotConTests
         var (status, outputs) = await CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(ConnectionTestTypeMethodId),
-            arguments: new VariantCollection { new Variant(endpoint) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(endpoint) }).ConfigureAwait(false);
 
         StatusCode.IsGood(status).Should().BeTrue(
             "ConnectionTest method itself must return Good; the verdict travels on the outputs (§6.3.6), got {0}", status);
         outputs.Should().HaveCount(2, "§6.3.6 declares two output arguments (Success, Status)");
-        outputs[0].Value.Should().Be(expectedSuccess);
-        outputs[1].Value.Should().Be(expectedStatus);
+        outputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be(expectedSuccess);
+        outputs[1].AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be(expectedStatus);
     }
 
     [Test]
@@ -215,8 +254,8 @@ public partial class WotConTests
         var (_, before) = await CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(ConnectionTestTypeMethodId),
-            arguments: new VariantCollection { new Variant(endpoint) }).ConfigureAwait(false);
-        before[0].Value.Should().Be(true);
+            arguments: new List<Variant> { new Variant(endpoint) }).ConfigureAwait(false);
+        before[0].AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be(true);
 
         var (createStatus, _) = await CallCreateAssetForEndpointAsync("ConnTestAgree_" + suffix, endpoint).ConfigureAwait(false);
         StatusCode.IsGood(createStatus).Should().BeTrue("CreateAssetForEndpoint must succeed, got {0}", createStatus);
@@ -224,9 +263,9 @@ public partial class WotConTests
         var (_, after) = await CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(ConnectionTestTypeMethodId),
-            arguments: new VariantCollection { new Variant(endpoint) }).ConfigureAwait(false);
-        after[0].Value.Should().Be(true);
-        after[1].Value.Should().Be("Simulated");
+            arguments: new List<Variant> { new Variant(endpoint) }).ConfigureAwait(false);
+        after[0].AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be(true);
+        after[1].AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be("Simulated");
     }
 
     [Test]
@@ -241,7 +280,7 @@ public partial class WotConTests
             childBrowseName: "SupportedWoTBindings",
             isProperty: true).ConfigureAwait(false);
 
-        var nodesToRead = new ReadValueIdCollection
+        var nodesToRead = new List<ReadValueId>
         {
             new ReadValueId { NodeId = fileId, AttributeId = Attributes.Value },
         };
@@ -250,9 +289,9 @@ public partial class WotConTests
         var result = resp.Results[0];
         StatusCode.IsGood(result.StatusCode).Should().BeTrue(
             "SupportedWoTBindings must be readable, got {0}", result.StatusCode);
-        result.Value.Should().BeAssignableTo<string[]>(
+        result.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeAssignableTo<string[]>(
             "SupportedWoTBindings is declared as WoTBindingType[] which the NodeSet backs with UriString[]");
-        ((string[])result.Value).Should().Equal(
+        ((string[])result.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy)).Should().Equal(
             "https://opcfoundation.org/OpcPlc/simulator",
             "https://opcfoundation.org/OpcPlc/unreachable-simulator",
             "https://www.w3.org/2019/wot/modbus",
@@ -283,10 +322,10 @@ public partial class WotConTests
         };
         var typeDefResp = await Session.BrowseAsync(
             null, null, 0,
-            new BrowseDescriptionCollection { typeDefBrowse },
+            new List<BrowseDescription> { typeDefBrowse },
             CancellationToken.None).ConfigureAwait(false);
-        typeDefResp.Results.Should().ContainSingle();
-        var typeDefRefs = typeDefResp.Results[0].References;
+        typeDefResp.Results.ToArray().Should().ContainSingle();
+        var typeDefRefs = typeDefResp.Results[0].References.ToArray();
         typeDefRefs.Should().ContainSingle("Configuration must have exactly one HasTypeDefinition");
         var typeDefNodeId = ExpandedNodeId.ToNodeId(typeDefRefs[0].NodeId, Session.NamespaceUris);
         typeDefNodeId.Should().Be(WotConNodeId(WoTAssetConfigurationTypeId),
@@ -298,7 +337,7 @@ public partial class WotConTests
             childBrowseName: "License",
             isProperty: true).ConfigureAwait(false);
 
-        var nodesToRead = new ReadValueIdCollection
+        var nodesToRead = new List<ReadValueId>
         {
             new ReadValueId { NodeId = licenseId, AttributeId = Attributes.Value },
         };
@@ -307,16 +346,16 @@ public partial class WotConTests
         var result = resp.Results[0];
         StatusCode.IsGood(result.StatusCode).Should().BeTrue(
             "Configuration/License must be readable, got {0}", result.StatusCode);
-        result.Value.Should().Be("MIT",
+        result.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be("MIT",
             "License surfaces the SPDX identifier of the simulator's license per §6.3.7");
     }
 
-    private Task<(StatusCode Status, VariantCollection Outputs)> CallCreateAssetForEndpointAsync(string assetName, string endpoint)
+    private Task<(StatusCode Status, List<Variant> Outputs)> CallCreateAssetForEndpointAsync(string assetName, string endpoint)
     {
         return CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(CreateAssetForEndpointTypeMethodId),
-            arguments: new VariantCollection { new Variant(assetName), new Variant(endpoint) });
+            arguments: new List<Variant> { new Variant(assetName), new Variant(endpoint) });
     }
 
     /// <summary>
@@ -327,7 +366,7 @@ public partial class WotConTests
         var (status, _) = await CallAsync(
             objectId: WotConNodeId(WotAssetConnectionManagementObjectId),
             methodId: WotConNodeId(CreateAssetMethodInstanceId),
-            arguments: new VariantCollection { new Variant(assetName) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(assetName) }).ConfigureAwait(false);
         StatusCode.IsGood(status).Should().BeTrue("a rejected create must not leave an asset named '{0}', got {1}", assetName, status);
     }
 
@@ -350,16 +389,16 @@ public partial class WotConTests
         };
         var resp = await Session.BrowseAsync(
             null, null, 0,
-            new BrowseDescriptionCollection { bd },
+            new List<BrowseDescription> { bd },
             CancellationToken.None).ConfigureAwait(false);
-        resp.Results.Should().ContainSingle();
-        var matches = resp.Results[0].References
+        resp.Results.ToArray().Should().ContainSingle();
+        var matches = resp.Results[0].References.ToArray()
             .Where(r => r.BrowseName.Name == childBrowseName)
             .ToList();
         matches.Should().ContainSingle(
             "expected exactly one '{0}' child of {1}", childBrowseName, parent);
         var nodeId = ExpandedNodeId.ToNodeId(matches[0].NodeId, Session.NamespaceUris);
-        NodeId.IsNull(nodeId).Should().BeFalse();
+        nodeId.IsNull.Should().BeFalse();
         return nodeId;
     }
 }
