@@ -3,6 +3,8 @@ namespace OpcPlc.PluginNodes;
 using Microsoft.Extensions.Logging;
 using Opc.Ua;
 using OpcPlc.PluginNodes.Models;
+using System.Threading;
+using System.Threading.Tasks;
 
 /// <summary>
 /// Static reference cases for client testing, exposed directly under the OPC UA Objects folder.
@@ -20,15 +22,19 @@ public class ReferenceCasesPluginNodes(TimeService timeService, ILogger logger)
             (string s) => _isEnabled = s is not null);
     }
 
-    public void AddToAddressSpace(
+    public ValueTask AddToAddressSpaceAsync(
         FolderState telemetryFolder,
         FolderState methodsFolder,
-        PlcNodeManager plcNodeManager)
+        PlcNodeManager plcNodeManager,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (_isEnabled)
         {
             AddNodes(plcNodeManager);
         }
+
+        return ValueTask.CompletedTask;
     }
 
     public void StartSimulation()

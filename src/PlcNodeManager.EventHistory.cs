@@ -5,6 +5,8 @@ using Opc.Ua.Server;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 
 public partial class PlcNodeManager
 {
@@ -13,14 +15,15 @@ public partial class PlcNodeManager
     private BaseObjectState _eventNotifier;
     private uint _eventSequence;
 
-    internal void EnableEventHistory(FolderState folder)
+    internal async ValueTask EnableEventHistoryAsync(FolderState folder, CancellationToken cancellationToken = default)
     {
-        lock (Lock)
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_historyLock)
         {
             ushort namespaceIndex = NamespaceIndexes[(int)NamespaceType.OpcPlcApplications];
             _eventNotifier = new BaseObjectState(folder) {
                 SymbolicName = HistorianEventsName,
-                ReferenceTypeId = ReferenceTypes.Organizes,
+                ReferenceTypeId = ReferenceTypeIds.Organizes,
                 TypeDefinitionId = ObjectTypeIds.BaseObjectType,
                 NodeId = new NodeId(HistorianEventsName, namespaceIndex),
                 BrowseName = new QualifiedName(HistorianEventsName, namespaceIndex),
@@ -30,27 +33,28 @@ public partial class PlcNodeManager
                 EventNotifier = EventNotifiers.SubscribeToEvents | EventNotifiers.HistoryRead,
             };
             folder.AddChild(_eventNotifier);
-            AddRootNotifier(_eventNotifier);
 
             DateTime now = _timeService.UtcNow();
             for (int sample = 0; sample <= 1000; sample++)
             {
                 _eventHistory.Enqueue(CreateHistorianEvent(now.AddSeconds((sample - 1000) * 10)));
             }
-
-            HistoryServerCapabilitiesState capabilities = Server.DiagnosticsNodeManager.GetDefaultHistoryCapabilities();
-            capabilities.AccessHistoryEventsCapability.Value = true;
-            capabilities.MaxReturnEventValues.Value = HistoryPageSize;
         }
+
+        await AddRootNotifierAsync(_eventNotifier, cancellationToken).ConfigureAwait(false);
+        HistoryServerCapabilitiesState capabilities = await Server.DiagnosticsNodeManager
+            .GetDefaultHistoryCapabilitiesAsync(cancellationToken).ConfigureAwait(false);
+        capabilities.AccessHistoryEventsCapability.Value = true;
+        capabilities.MaxReturnEventValues.Value = HistoryPageSize;
     }
 
     internal void UpdateEventHistory()
     {
         BaseEventState historianEvent;
-        lock (Lock)
+        lock (_historyLock)
         {
             DateTime now = _timeService.UtcNow();
-            if (_eventNotifier == null || (_eventHistory.Count > 0 && now <= _eventHistory.Last().Time.Value))
+            if (_eventNotifier == null || (_eventHistory.Count > 0 && (DateTimeUtc)now <= GetEventTime(_eventHistory.Last())))
             {
                 return;
             }
@@ -66,24 +70,44 @@ public partial class PlcNodeManager
         _eventNotifier.ReportEvent(SystemContext, historianEvent);
     }
 
-    protected override void HistoryReadEvents(
+    protected override ValueTask HistoryReadEventsAsync(
         ServerSystemContext context,
         ReadEventDetails details,
         TimestampsToReturn timestampsToReturn,
-        IList<HistoryReadValueId> nodesToRead,
+        ArrayOf<HistoryReadValueId> nodesToRead,
         IList<HistoryReadResult> results,
         IList<ServiceResult> errors,
         List<NodeHandle> nodesToProcess,
-        IDictionary<NodeId, NodeState> cache)
+        IDictionary<NodeId, NodeState> cache,
+        CancellationToken cancellationToken = default)
     {
-        lock (Lock)
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_historyLock)
         {
             foreach (NodeHandle handle in nodesToProcess)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 errors[handle.Index] = ReadEventHistory(
                     context, details, nodesToRead[handle.Index], results[handle.Index]);
             }
         }
+        return ValueTask.CompletedTask;
+    }
+
+    private static DateTimeUtc GetEventTime(BaseEventState historianEvent) => historianEvent.Time.Value;
+
+    private static HistoryEventFieldList GetEventFields(
+        FilterContext context, EventFilter filter, BaseEventState historianEvent)
+    {
+        var fields = new List<Variant>();
+        foreach (SimpleAttributeOperand clause in filter.SelectClauses)
+        {
+            fields.Add(historianEvent.GetAttributeValue(
+                context, clause.TypeDefinitionId, clause.BrowsePath, clause.AttributeId,
+                NumericRange.Parse(clause.IndexRange)));
+        }
+
+        return new HistoryEventFieldList { EventFields = fields.ToArrayOf() };
     }
 
     private BaseEventState CreateHistorianEvent(DateTime time)
@@ -110,15 +134,15 @@ public partial class PlcNodeManager
             return StatusCodes.BadIndexRangeNoData;
         }
 
-        if (!QualifiedName.IsNull(request.DataEncoding))
+        if (!request.DataEncoding.IsNull)
         {
             return StatusCodes.BadDataEncodingUnsupported;
         }
 
         EventHistoryCursor cursor;
-        if (request.ContinuationPoint is { Length: > 0 })
+        if (!request.ContinuationPoint.IsEmpty)
         {
-            cursor = context.OperationContext.Session
+            cursor = context.OperationContext
                 .RestoreHistoryContinuationPoint(request.ContinuationPoint) as EventHistoryCursor;
             if (cursor == null)
             {
@@ -133,8 +157,8 @@ public partial class PlcNodeManager
         }
         else
         {
-            bool hasStart = details.StartTime != DateTime.MinValue;
-            bool hasEnd = details.EndTime != DateTime.MinValue;
+            bool hasStart = details.StartTime != DateTimeUtc.MinValue;
+            bool hasEnd = details.EndTime != DateTimeUtc.MinValue;
             if ((!hasStart && !hasEnd) || ((!hasStart || !hasEnd) && details.NumValuesPerNode == 0))
             {
                 return StatusCodes.BadInvalidArgument;
@@ -164,13 +188,13 @@ public partial class PlcNodeManager
             cursor = new EventHistoryCursor(request.NodeId, details, events);
         }
 
-        HistoryEventFieldListCollection page = cursor.ReadPage();
-        result.HistoryData = new ExtensionObject(new HistoryEvent { Events = page });
+        ArrayOf<HistoryEventFieldList> page = cursor.ReadPage();
+        result.HistoryData = new ExtensionObject((IEncodeable)new HistoryEvent { Events = page });
         result.StatusCode = page.Count == 0 ? StatusCodes.GoodNoData : StatusCodes.Good;
         if (cursor.HasMore)
         {
-            context.OperationContext.Session.SaveHistoryContinuationPoint(cursor.Id, cursor);
-            result.ContinuationPoint = cursor.Id.ToByteArray();
+            context.OperationContext.SaveHistoryContinuationPoint(cursor);
+            result.ContinuationPoint = ByteString.From(cursor.Id.ToByteArray());
         }
         else
         {
@@ -182,13 +206,14 @@ public partial class PlcNodeManager
 
     private List<BaseEventState> SelectEvents(ReadEventDetails details)
     {
-        bool hasStart = details.StartTime != DateTime.MinValue;
-        bool hasEnd = details.EndTime != DateTime.MinValue;
+        bool hasStart = details.StartTime != DateTimeUtc.MinValue;
+        bool hasEnd = details.EndTime != DateTimeUtc.MinValue;
         bool reverse = !hasStart || (hasEnd && details.EndTime < details.StartTime);
-        DateTime first = hasStart ? details.StartTime : details.EndTime;
-        DateTime last = hasStart && hasEnd ? details.EndTime : (reverse ? DateTime.MinValue : DateTime.MaxValue);
+        DateTimeUtc first = hasStart ? details.StartTime : details.EndTime;
+        DateTimeUtc last = hasStart && hasEnd ? details.EndTime :
+            (reverse ? DateTimeUtc.MinValue : DateTimeUtc.MaxValue);
         var selected = _eventHistory.Where(historianEvent => {
-            DateTime time = historianEvent.Time.Value;
+            DateTimeUtc time = GetEventTime(historianEvent);
             return first == last
                 ? time == first
                 : reverse ? time <= first && time > last : time >= first && time < last;
@@ -200,20 +225,6 @@ public partial class PlcNodeManager
         }
 
         return selected;
-    }
-
-    private static HistoryEventFieldList GetEventFields(
-        FilterContext context, EventFilter filter, BaseEventState historianEvent)
-    {
-        var fields = new HistoryEventFieldList();
-        foreach (SimpleAttributeOperand clause in filter.SelectClauses)
-        {
-            object value = historianEvent.GetAttributeValue(
-                context, clause.TypeDefinitionId, clause.BrowsePath, clause.AttributeId, clause.ParsedIndexRange);
-            fields.EventFields.Add(value == null ? Variant.Null : new Variant(value));
-        }
-
-        return fields;
     }
 
     private sealed class EventHistoryCursor(NodeId nodeId, ReadEventDetails details, List<HistoryEventFieldList> events)
@@ -235,17 +246,17 @@ public partial class PlcNodeManager
                 && Utils.IsEqual(request.Filter, _details.Filter);
         }
 
-        public HistoryEventFieldListCollection ReadPage()
+        public ArrayOf<HistoryEventFieldList> ReadPage()
         {
             uint limit = _details.NumValuesPerNode == 0
                 ? HistoryPageSize : Math.Min(_details.NumValuesPerNode, HistoryPageSize);
-            var page = new HistoryEventFieldListCollection();
+            var page = new List<HistoryEventFieldList>();
             while (HasMore && page.Count < limit)
             {
                 page.Add(events[_position++]);
             }
 
-            return page;
+            return page.ToArrayOf();
         }
 
         public void Dispose() => events.Clear();

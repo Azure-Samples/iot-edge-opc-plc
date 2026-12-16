@@ -3,23 +3,26 @@ namespace OpcPlc.CompanionSpecs.Pumps;
 using Opc.Ua;
 using Opc.Ua.Export;
 using Opc.Ua.Server;
+using OpcPlc.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 
 /// <summary>
 /// Node manager for a trimmed subset of the OPC UA Pumps companion spec.
 /// https://reference.opcfoundation.org/Pumps/v100/docs/
 /// </summary>
-public sealed class PumpNodeManager : CustomNodeManager2
+public sealed class PumpNodeManager : AsyncCustomNodeManager
 {
     /// <summary>
     /// NodeId (in the Pumps namespace) of the SystemRequirementsType defined by the Pumps companion spec.
     /// </summary>
     public const uint SystemRequirementsTypeId = 1022;
 
-    private const string NodeSetXmlRelativePath = "CompanionSpecs/Pumps/Opc.Ua.Pumps.NodeSet2.xml";
+    internal const string NodeSetXmlRelativePath = "CompanionSpecs/Pumps/Opc.Ua.Pumps.NodeSet2.xml";
 
     private static IReadOnlyList<PumpTypeMember> _systemRequirementsMembers;
 
@@ -50,26 +53,21 @@ public sealed class PumpNodeManager : CustomNodeManager2
     /// <summary>
     /// Loads the Pumps node set from the NodeSet2 XML file and adds them to the set of predefined nodes.
     /// </summary>
-    protected override NodeStateCollection LoadPredefinedNodes(ISystemContext context)
+    protected override ValueTask<NodeStateCollection> LoadPredefinedNodesAsync(
+        ISystemContext context, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var predefinedNodes = new NodeStateCollection();
         ReadNodeSet().Import(context, predefinedNodes);
 
-        return predefinedNodes;
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(predefinedNodes);
     }
 
     private static UANodeSet ReadNodeSet()
     {
-        var xmlPath = NodeSetXmlRelativePath;
-        var snapLocation = Environment.GetEnvironmentVariable("SNAP");
-        if (!string.IsNullOrWhiteSpace(snapLocation))
-        {
-            // Application running as a snap.
-            xmlPath = Path.Join(snapLocation, xmlPath);
-        }
-
-        using var stream = new FileStream(xmlPath, FileMode.Open, FileAccess.Read);
-        return UANodeSet.Read(stream);
+        // Shared with the pump plugin, so the large NodeSet is parsed only once.
+        return NodeSetXmlCache.Read(NodeSetXmlRelativePath);
     }
 
     /// <summary>
@@ -181,7 +179,7 @@ public sealed class PumpNodeManager : CustomNodeManager2
         }
 
         string namespaceUri = modelNamespaceUris[modelNamespaceIndex - 1];
-        return new ExpandedNodeId(nodeId.Identifier, 0, namespaceUri, 0);
+        return new ExpandedNodeId(nodeId, namespaceUri, 0);
     }
 }
 

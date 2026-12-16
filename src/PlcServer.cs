@@ -4,6 +4,7 @@ using global::AlarmCondition;
 using Microsoft.Extensions.Logging;
 using Opc.Ua;
 using Opc.Ua.Server;
+using OpcPlc.Certs;
 using OpcPlc.CompanionSpecs.DI;
 using OpcPlc.CompanionSpecs.IA;
 using OpcPlc.CompanionSpecs.Pumps;
@@ -21,6 +22,7 @@ using System.Linq;
 using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
+using static Opc.Ua.Server.RequestType;
 
 public partial class PlcServer : ReverseConnectServer
 {
@@ -46,6 +48,10 @@ public partial class PlcServer : ReverseConnectServer
     private readonly Timer _periodicLoggingTimer;
     private CancellationTokenSource _chaosCts;
     private Task _chaosMode;
+    private PlcPendingCertificateKeyStore _pendingCertificateKeys;
+    private readonly Lock _deferredListenersLock = new();
+    private readonly List<DeferredListener> _deferredListeners = [];
+    private bool _openListenersImmediately;
 
     private bool _autoDisablePublishMetrics;
     private uint _countCreateSession;
@@ -73,6 +79,7 @@ public partial class PlcServer : ReverseConnectServer
     private bool _lastLoggedPublishMetricsEnabled;
 
     public PlcServer(OpcPlcConfiguration config, PlcSimulation plcSimulation, TimeService timeService, ImmutableList<IPluginNodes> pluginNodes, ILogger logger, ITelemetryContext telemetryContext)
+        : base(telemetryContext)
     {
         Config = config;
         PlcSimulation = plcSimulation;
@@ -104,6 +111,172 @@ public partial class PlcServer : ReverseConnectServer
         MetricsHelper.IsEnabled = Config.OtlpEndpointUri is not null;
     }
 
+    protected override async ValueTask OnNodeManagerStartedAsync(
+        IServerInternal server, CancellationToken cancellationToken = default)
+    {
+        await base.OnNodeManagerStartedAsync(server, cancellationToken).ConfigureAwait(false);
+        foreach (var plugin in _pluginNodes)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            plugin.OnAddressSpaceReady();
+        }
+    }
+
+    /// <summary>
+    /// Queues the OPC UA transport listeners instead of opening them while the server initializes.
+    /// The SDK opens listeners before the address space exists, so early clients would otherwise be
+    /// rejected with BadServerHalted. The listeners are opened from <see cref="OnServerStartedAsync"/>.
+    /// </summary>
+    public override ValueTask CreateServiceHostEndpointAsync(
+        Uri endpointUri,
+        List<EndpointDescription> endpoints,
+        EndpointConfiguration endpointConfiguration,
+        ITransportListener listener,
+        ICertificateValidatorEx certificateValidator,
+        CancellationToken ct = default)
+    {
+        lock (_deferredListenersLock)
+        {
+            if (!_openListenersImmediately)
+            {
+                _deferredListeners.Add(new DeferredListener(
+                    endpointUri, endpoints, endpointConfiguration, listener, certificateValidator));
+                return ValueTask.CompletedTask;
+            }
+        }
+
+        return base.CreateServiceHostEndpointAsync(
+            endpointUri, endpoints, endpointConfiguration, listener, certificateValidator, ct);
+    }
+
+    protected override async ValueTask OnServerStartedAsync(CancellationToken cancellationToken = default)
+    {
+        await base.OnServerStartedAsync(cancellationToken).ConfigureAwait(false);
+        await OpenDeferredListenersAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Describes the PLC's own namespaces with the PLC version and commit date. They are built in code or from
+    /// NodeSets without metadata, so the SDK otherwise publishes them with an empty version.
+    /// </summary>
+    protected override async ValueTask PublishNamespaceMetadataAsync(
+        IServerInternal server, CancellationToken cancellationToken = default)
+    {
+        await base.PublishNamespaceMetadataAsync(server, cancellationToken).ConfigureAwait(false);
+
+        IConfigurationNodeManager configuration = server.ConfigurationNodeManager;
+        if (configuration is null)
+        {
+            return;
+        }
+
+        string version = ThisAssembly.AssemblyInformationalVersion.Split('+')[0];
+        var publicationDate = DateTimeUtc.From(ThisAssembly.GitCommitDate);
+        string[] namespaceUris = server.NamespaceUris.ToArray();
+        for (int ii = 1; ii < namespaceUris.Length; ii++)
+        {
+            // ns=1 is the server's application namespace; the others share the PLC namespace root.
+            if (ii != 1 && !namespaceUris[ii].StartsWith(Namespaces.OpcPlcApplications, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            NamespaceMetadataState metadata = await configuration
+                .GetNamespaceMetadataStateAsync(namespaceUris[ii], cancellationToken).ConfigureAwait(false);
+            if (metadata?.NamespaceVersion is not null && string.IsNullOrEmpty(metadata.NamespaceVersion.Value))
+            {
+                metadata.NamespaceVersion.Value = version;
+            }
+
+            if (metadata?.NamespacePublicationDate is not null && metadata.NamespacePublicationDate.Value.IsNull)
+            {
+                metadata.NamespacePublicationDate.Value = publicationDate;
+            }
+        }
+    }
+
+    private async ValueTask OpenDeferredListenersAsync(CancellationToken cancellationToken)
+    {
+        DeferredListener[] pending;
+        lock (_deferredListenersLock)
+        {
+            pending = [.. _deferredListeners];
+            _deferredListeners.Clear();
+            _openListenersImmediately = true;
+        }
+
+        for (int i = 0; i < pending.Length; i++)
+        {
+            DeferredListener deferred = pending[i];
+            try
+            {
+                await base.CreateServiceHostEndpointAsync(
+                    deferred.EndpointUri,
+                    deferred.Endpoints,
+                    deferred.EndpointConfiguration,
+                    deferred.Listener,
+                    deferred.CertificateValidator,
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                // The failed listener was not registered with the server, so release it and the rest.
+                await DisposeListenersAsync(pending[i..]).ConfigureAwait(false);
+                throw;
+            }
+
+            LogOpcUaListenerOpened(deferred.EndpointUri);
+        }
+    }
+
+    private async ValueTask DisposeDeferredListenersAsync()
+    {
+        DeferredListener[] pending;
+        lock (_deferredListenersLock)
+        {
+            pending = [.. _deferredListeners];
+            _deferredListeners.Clear();
+            _openListenersImmediately = false;
+        }
+
+        await DisposeListenersAsync(pending).ConfigureAwait(false);
+    }
+
+    private static async ValueTask DisposeListenersAsync(IEnumerable<DeferredListener> listeners)
+    {
+        foreach (DeferredListener deferred in listeners)
+        {
+            try
+            {
+                await deferred.Listener.DisposeAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore errors while releasing listeners that were never opened.
+            }
+        }
+    }
+
+    private sealed record DeferredListener(
+        Uri EndpointUri,
+        List<EndpointDescription> Endpoints,
+        EndpointConfiguration EndpointConfiguration,
+        ITransportListener Listener,
+        ICertificateValidatorEx CertificateValidator);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Both the synchronous and asynchronous dispose paths of <see cref="StandardServer"/> run this method;
+    /// <c>Dispose(bool)</c> is not called by <c>DisposeAsync</c>.
+    /// </remarks>
+    protected override async ValueTask DisposeAsyncCore()
+    {
+        _periodicLoggingTimer.Dispose();
+        await DisposeDeferredListenersAsync().ConfigureAwait(false);
+        await base.DisposeAsyncCore().ConfigureAwait(false);
+        _pendingCertificateKeys?.Dispose();
+    }
+
     /// <summary>
     /// Enable publish requests metrics only if the following apply:
     /// 1) Metrics are enabled by specifying OtlpEndpointUri,
@@ -127,15 +300,22 @@ public partial class PlcServer : ReverseConnectServer
 
         ThreadPool.GetAvailableThreads(out int availWorkerThreads, out _);
 
-        uint sessionCount = ServerInternal.ServerDiagnostics.CurrentSessionCount;
+        uint sessionCount = 0;
+        uint currentSubscriptionCount = 0;
+        uint cumulatedSessionCount = 0;
+        uint cumulatedSubscriptionCount = 0;
+        ServerInternal.UpdateServerDiagnostics(diagnostics =>
+        {
+            sessionCount = diagnostics.CurrentSessionCount;
+            currentSubscriptionCount = diagnostics.CurrentSubscriptionCount;
+            cumulatedSessionCount = diagnostics.CumulatedSessionCount;
+            cumulatedSubscriptionCount = diagnostics.CumulatedSubscriptionCount;
+        });
         IList<ISubscription> subscriptions = ServerInternal.SubscriptionManager.GetSubscriptions();
         int monitoredItemsCount = subscriptions.Sum(s => s.MonitoredItemCount);
 
         _autoDisablePublishMetrics = sessionCount > 40 || monitoredItemsCount > 500;
 
-        uint currentSubscriptionCount = ServerInternal.ServerDiagnostics.CurrentSubscriptionCount;
-        uint cumulatedSessionCount = ServerInternal.ServerDiagnostics.CumulatedSessionCount;
-        uint cumulatedSubscriptionCount = ServerInternal.ServerDiagnostics.CumulatedSubscriptionCount;
         long workingSet = curProc.WorkingSet64 / 1024 / 1024;
         int threadCount = curProc.Threads.Count;
         bool publishMetricsEnabled = PublishMetricsEnabled;
@@ -194,18 +374,18 @@ public partial class PlcServer : ReverseConnectServer
         }
     }
 
-    public override async Task<CreateSessionResponse> CreateSessionAsync(
+    public override async ValueTask<CreateSessionResponse> CreateSessionAsync(
         SecureChannelContext secureChannelContext,
         RequestHeader requestHeader,
         ApplicationDescription clientDescription,
         string serverUri,
         string endpointUrl,
         string sessionName,
-        byte[] clientNonce,
-        byte[] clientCertificate,
+        ByteString clientNonce,
+        ByteString clientCertificate,
         double requestedSessionTimeout,
         uint maxResponseMessageSize,
-        CancellationToken ct)
+        RequestLifetime requestLifetime)
     {
         _countCreateSession++;
 
@@ -222,7 +402,7 @@ public partial class PlcServer : ReverseConnectServer
                 clientCertificate,
                 requestedSessionTimeout,
                 maxResponseMessageSize,
-                ct).ConfigureAwait(false);
+                requestLifetime).ConfigureAwait(false);
 
             MetricsHelper.AddSessionCount(response.SessionId.ToString());
 
@@ -238,11 +418,11 @@ public partial class PlcServer : ReverseConnectServer
             return new CreateSessionResponse
             {
                 ResponseHeader = new ResponseHeader { ServiceResult = StatusCodes.BadServerHalted },
-                SessionId = null,
-                AuthenticationToken = null,
+                SessionId = NodeId.Null,
+                AuthenticationToken = NodeId.Null,
                 RevisedSessionTimeout = 0,
-                ServerNonce = Array.Empty<byte>(),
-                ServerCertificate = Array.Empty<byte>(),
+                ServerNonce = ByteString.Empty,
+                ServerCertificate = ByteString.Empty,
                 ServerEndpoints = [],
                 ServerSignature = new SignatureData(),
                 MaxRequestMessageSize = 0
@@ -257,7 +437,7 @@ public partial class PlcServer : ReverseConnectServer
         }
     }
 
-    public override async Task<CreateSubscriptionResponse> CreateSubscriptionAsync(
+    public override async ValueTask<CreateSubscriptionResponse> CreateSubscriptionAsync(
         SecureChannelContext secureChannelContext,
         RequestHeader requestHeader,
         double requestedPublishingInterval,
@@ -266,7 +446,7 @@ public partial class PlcServer : ReverseConnectServer
         uint maxNotificationsPerPublish,
         bool publishingEnabled,
         byte priority,
-        CancellationToken ct)
+        RequestLifetime requestLifetime)
     {
         _countCreateSubscription++;
 
@@ -281,7 +461,7 @@ public partial class PlcServer : ReverseConnectServer
                 maxNotificationsPerPublish,
                 publishingEnabled,
                 priority,
-                ct).ConfigureAwait(false);
+                requestLifetime).ConfigureAwait(false);
 
             NodeId sessionId = GetSessionId(requestHeader.AuthenticationToken);
             MetricsHelper.AddSubscriptionCount(sessionId.ToString(), response.SubscriptionId.ToString());
@@ -302,13 +482,13 @@ public partial class PlcServer : ReverseConnectServer
         }
     }
 
-    public override async Task<CreateMonitoredItemsResponse> CreateMonitoredItemsAsync(
+    public override async ValueTask<CreateMonitoredItemsResponse> CreateMonitoredItemsAsync(
         SecureChannelContext secureChannelContext,
         RequestHeader requestHeader,
         uint subscriptionId,
         TimestampsToReturn timestampsToReturn,
-        MonitoredItemCreateRequestCollection itemsToCreate,
-        CancellationToken ct)
+        ArrayOf<MonitoredItemCreateRequest> itemsToCreate,
+        RequestLifetime requestLifetime)
     {
         _countCreateMonitoredItems += (uint)itemsToCreate.Count;
 
@@ -320,13 +500,13 @@ public partial class PlcServer : ReverseConnectServer
                 subscriptionId,
                 timestampsToReturn,
                 itemsToCreate,
-                ct).ConfigureAwait(false);
+                requestLifetime).ConfigureAwait(false);
 
             MetricsHelper.AddMonitoredItemCount(itemsToCreate.Count);
 
             // Only log items with good status codes.
-            var successfulItems = itemsToCreate
-                .Zip(response.Results, (request, result) => new { Request = request, Result = result })
+            var successfulItems = itemsToCreate.ToArray()
+                .Zip(response.Results.ToArray(), (request, result) => new { Request = request, Result = result })
                 .Where(item => StatusCode.IsGood(item.Result.StatusCode))
                 .Select(item => item.Request.ItemToMonitor.NodeId)
                 .ToList();
@@ -358,11 +538,11 @@ public partial class PlcServer : ReverseConnectServer
         }
     }
 
-    public override async Task<PublishResponse> PublishAsync(
+    public override async ValueTask<PublishResponse> PublishAsync(
         SecureChannelContext secureChannelContext,
         RequestHeader requestHeader,
-        SubscriptionAcknowledgementCollection subscriptionAcknowledgements,
-        CancellationToken ct)
+        ArrayOf<SubscriptionAcknowledgement> subscriptionAcknowledgements,
+        RequestLifetime requestLifetime)
     {
         _countPublish++;
 
@@ -372,7 +552,7 @@ public partial class PlcServer : ReverseConnectServer
                 secureChannelContext,
                 requestHeader,
                 subscriptionAcknowledgements,
-                ct).ConfigureAwait(false);
+                requestLifetime).ConfigureAwait(false);
 
             if (PublishMetricsEnabled)
             {
@@ -444,6 +624,12 @@ public partial class PlcServer : ReverseConnectServer
 
             return new PublishResponse { ResponseHeader = new ResponseHeader { ServiceResult = StatusCodes.BadTimeout } };
         }
+        catch (OperationCanceledException)
+        {
+            // Parked Publish requests are cancelled when the client cancels them or closes its session.
+            LogCancelled(nameof(Publish));
+            throw;
+        }
         catch (Exception ex)
         {
             MetricsHelper.RecordTotalErrors(nameof(Publish));
@@ -453,13 +639,13 @@ public partial class PlcServer : ReverseConnectServer
         }
     }
 
-    public override async Task<ReadResponse> ReadAsync(
+    public override async ValueTask<ReadResponse> ReadAsync(
         SecureChannelContext secureChannelContext,
         RequestHeader requestHeader,
         double maxAge,
         TimestampsToReturn timestampsToReturn,
-        ReadValueIdCollection nodesToRead,
-        CancellationToken ct)
+        ArrayOf<ReadValueId> nodesToRead,
+        RequestLifetime requestLifetime)
     {
         _countRead++;
 
@@ -471,7 +657,7 @@ public partial class PlcServer : ReverseConnectServer
                 maxAge,
                 timestampsToReturn,
                 nodesToRead,
-                ct).ConfigureAwait(false);
+                requestLifetime).ConfigureAwait(false);
 
             LogSuccess(nameof(Read));
 
@@ -486,11 +672,11 @@ public partial class PlcServer : ReverseConnectServer
         }
     }
 
-    public override async Task<WriteResponse> WriteAsync(
+    public override async ValueTask<WriteResponse> WriteAsync(
         SecureChannelContext secureChannelContext,
         RequestHeader requestHeader,
-        WriteValueCollection nodesToWrite,
-        CancellationToken ct)
+        ArrayOf<WriteValue> nodesToWrite,
+        RequestLifetime requestLifetime)
     {
         _countWrite++;
 
@@ -500,7 +686,7 @@ public partial class PlcServer : ReverseConnectServer
                 secureChannelContext,
                 requestHeader,
                 nodesToWrite,
-                ct).ConfigureAwait(false);
+                requestLifetime).ConfigureAwait(false);
 
             LogSuccess(nameof(Write));
 
@@ -515,6 +701,22 @@ public partial class PlcServer : ReverseConnectServer
         }
     }
 
+    protected override IMainNodeManagerFactory CreateMainNodeManagerFactory(
+        IServerInternal server, ApplicationConfiguration configuration)
+    {
+        string storeType = configuration.SecurityConfiguration.ApplicationCertificates[0].StoreType;
+        if (storeType is not (CertificateStoreType.Directory or FlatDirectoryCertificateStore.StoreTypeName or
+            KubernetesSecretCertificateStore.StoreTypeName))
+        {
+            return base.CreateMainNodeManagerFactory(server, configuration);
+        }
+
+        _pendingCertificateKeys = new PlcPendingCertificateKeyStore(
+            (ICertificateStoreResolver)configuration.CertificateManager);
+        return new MainNodeManagerFactory(configuration, server, coordinator: null,
+            pendingKeyStore: _pendingCertificateKeys);
+    }
+
     /// <summary>
     /// Creates the node managers for the server.
     /// </summary>
@@ -523,64 +725,43 @@ public partial class PlcServer : ReverseConnectServer
     /// always creates a CoreNodesManager which handles the built-in nodes defined by the specification.
     /// Any additional NodeManagers are expected to handle application specific nodes.
     /// </remarks>
-    protected override MasterNodeManager CreateMasterNodeManager(IServerInternal server, ApplicationConfiguration configuration)
+    protected override ValueTask<IMasterNodeManager> CreateMasterNodeManagerAsync(
+        IServerInternal server, ApplicationConfiguration configuration, CancellationToken cancellationToken = default)
     {
-        var nodeManagers = new List<INodeManager>();
-
-        // When used via NuGet package in-memory, the server needs to use its own encodable factory.
-        // Otherwise the client will not load the type definitions for decoding correctly. There is currently no public
-        // API to set the encodable factory and it is not possible to provide an own implementation, because other classes
-        // require the StandardServer or ServerInternalData as objects, so we need to use reflection to set it.
-        var serverInternalDataField = typeof(StandardServer).GetField("m_serverInternal", BindingFlags.Instance | BindingFlags.NonPublic);
-        if (serverInternalDataField != null)
-        {
-            var encodableFactoryField = serverInternalDataField.FieldType.GetField("m_factory", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (encodableFactoryField != null)
-            {
-                encodableFactoryField.SetValue(server, encodableFactoryField.GetValue(server));
-            }
-        }
-
-        // Add encodable complex types.
-        server.Factory.AddEncodeableTypes(Assembly.GetExecutingAssembly());
+        cancellationToken.ThrowIfCancellationRequested();
+        var factories = new List<IAsyncNodeManagerFactory>();
 
         // IMPORTANT: Namespace indices are assigned in the order node managers are added here.
         // Do NOT reorder these registrations without understanding the impact on the namespace indices.
         // ns=0 / ns=1: Built-in OPC UA + server.
 
         // ns=2: DI node manager.
-        var diNodeManager = new DiNodeManager(server, configuration);
-        nodeManagers.Add(diNodeManager);
+        factories.Add(new NodeManagerFactory([Namespaces.DI],
+            (s, c) => new DiNodeManager(s, c)));
 
         // ns=3: OpcPlcApplications namespace owned by PlcNodeManager. PlcNodeManager hosts this
         // namespace and registers the plugin nodes; the plugins (e.g. FastUInt1).
-        PlcNodeManager = new PlcNodeManager(
-            server,
-            Config,
-            appConfig: configuration,
-            TimeService,
-            PlcSimulation,
-            _pluginNodes,
-            _logger);
-
-        nodeManagers.Add(PlcNodeManager);
+        factories.Add(new NodeManagerFactory(
+            [Namespaces.OpcPlcApplications, Namespaces.OpcPlcBoiler, Namespaces.OpcPlcBoilerInstance],
+            (s, c) => PlcNodeManager = new PlcNodeManager(
+                s, Config, c, TimeService, PlcSimulation, _pluginNodes, _logger)));
 
         if (PlcSimulation.AddSimpleEventsSimulation)
         {
-            SimpleEventsNodeManager = new SimpleEventsNodeManager(server, configuration, _logger);
-            nodeManagers.Add(SimpleEventsNodeManager);
+            factories.Add(new NodeManagerFactory([Namespaces.OpcPlcSimpleEvents],
+                (s, c) => SimpleEventsNodeManager = new SimpleEventsNodeManager(s, c, _logger)));
         }
 
         if (PlcSimulation.AddAlarmSimulation)
         {
-            AlarmNodeManager = new AlarmConditionServerNodeManager(server, configuration, _logger, server.Telemetry);
-            nodeManagers.Add(AlarmNodeManager);
+            factories.Add(new NodeManagerFactory([Namespaces.OpcPlcAlarmsInstance],
+                (s, c) => AlarmNodeManager = new AlarmConditionServerNodeManager(s, c, _logger, s.Telemetry)));
         }
 
         if (PlcSimulation.AddReferenceTestSimulation)
         {
-            SimulationNodeManager = new ReferenceNodeManager(server, configuration, _logger, server.Telemetry);
-            nodeManagers.Add(SimulationNodeManager);
+            factories.Add(new NodeManagerFactory([Namespaces.OpcPlcReferenceTest],
+                (s, c) => SimulationNodeManager = new ReferenceNodeManager(s, c, _logger, s.Telemetry)));
         }
 
         if (PlcSimulation.DeterministicAlarmSimulationFile != null)
@@ -599,16 +780,17 @@ public partial class PlcServer : ReverseConnectServer
                 throw new InvalidOperationException(errorMessage);
             }
 
-            DeterministicAlarmsNodeManager = new DeterministicAlarmsNodeManager(server, configuration, TimeService, scriptFileName, _logger);
-            nodeManagers.Add(DeterministicAlarmsNodeManager);
+            factories.Add(new NodeManagerFactory([Namespaces.OpcPlcDeterministicAlarmsInstance],
+                (s, c) => DeterministicAlarmsNodeManager =
+                    new DeterministicAlarmsNodeManager(s, c, TimeService, scriptFileName, _logger)));
         }
 
         // IA node manager, depends on DI and includes Stacklight types.
         var stacklightEnabled = _pluginNodes.OfType<PluginNodes.StacklightPluginNodes>().FirstOrDefault()?.IsEnabled == true;
         if (stacklightEnabled)
         {
-            var iaNodeManager = new IaNodeManager(server, configuration);
-            nodeManagers.Add(iaNodeManager);
+            factories.Add(new NodeManagerFactory([Namespaces.IA],
+                (s, c) => new IaNodeManager(s, c)));
         }
 
         // Pumps node manager, depends on DI and Machinery and includes Pump types.
@@ -616,28 +798,45 @@ public partial class PlcServer : ReverseConnectServer
         if (pumpsEnabled)
         {
             // Machinery is a required model of the Pumps companion spec, so load it first.
-            var machineryNodeManager = new CompanionSpecs.Machinery.MachineryNodeManager(server, configuration);
-            nodeManagers.Add(machineryNodeManager);
-
-            var pumpNodeManager = new PumpNodeManager(server, configuration);
-            nodeManagers.Add(pumpNodeManager);
+            factories.Add(new NodeManagerFactory([Namespaces.Machinery],
+                (s, c) => new CompanionSpecs.Machinery.MachineryNodeManager(s, c)));
+            factories.Add(new NodeManagerFactory([Namespaces.Pumps],
+                (s, c) => new PumpNodeManager(s, c)));
         }
 
         // WoT-Con node manager for Web of Things connectivity and asset management.
         if (PlcSimulation.AddWotConSimulation)
         {
-            var wotConNodeManager = new CompanionSpecs.WotCon.WotConNodeManager(server, configuration, TimeService, _logger);
-            nodeManagers.Add(wotConNodeManager);
+            factories.Add(new NodeManagerFactory([Namespaces.WotCon],
+                (s, c) => new CompanionSpecs.WotCon.WotConNodeManager(s, c, TimeService, _logger)));
         }
 
         if (PlcSimulation.AddAggregationSimulation)
         {
-            nodeManagers.Add(new Aggregation.AggregationSimulationNodeManager(server, configuration, TimeService));
+            factories.Add(new NodeManagerFactory(Aggregation.AggregationSimulationNodeManager.SimulationNamespaces,
+                (s, c) => new Aggregation.AggregationSimulationNodeManager(s, c, TimeService)));
         }
 
-        var masterNodeManager = new MasterNodeManager(server, configuration, dynamicNamespaceUri: null, nodeManagers.ToArray());
+        MasterNodeManager masterNodeManager = PlcSimulation.AddAggregationSimulation
+            ? new Aggregation.AggregationMasterNodeManager(server, configuration, factories.ToArrayOf())
+            : new MasterNodeManager(server, configuration, dynamicNamespaceUri: null,
+                initialFactories: factories.ToArrayOf());
+        return ValueTask.FromResult<IMasterNodeManager>(masterNodeManager);
+    }
 
-        return masterNodeManager;
+    private sealed class NodeManagerFactory(
+        ArrayOf<string> namespaceUris,
+        Func<IServerInternal, ApplicationConfiguration, IAsyncNodeManager> create) : IAsyncNodeManagerFactory
+    {
+        public ArrayOf<string> NamespacesUris { get; } = namespaceUris;
+
+        public ValueTask<IAsyncNodeManager> CreateAsync(
+            IServerInternal server, ApplicationConfiguration configuration,
+            CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(create(server, configuration));
+        }
     }
 
     /// <summary>
@@ -688,25 +887,12 @@ public partial class PlcServer : ReverseConnectServer
         return resourceManager;
     }
 
-    /// <summary>
-    /// Initializes the server before it starts up.
-    /// </summary>
-    protected override void OnServerStarting(ApplicationConfiguration configuration)
-    {
-        base.OnServerStarting(configuration);
-
-        // it is up to the application to decide how to validate user identity tokens.
-        // this function creates validator for X509 identity tokens.
-        CreateUserIdentityValidatorAsync(configuration).GetAwaiter().GetResult();
-    }
-
     protected override void OnServerStarted(IServerInternal server)
     {
         // start the simulation
         base.OnServerStarted(server);
 
-        // request notifications when the user identity is changed, all valid users are accepted by default.
-        server.SessionManager.ImpersonateUser += new ImpersonateEventHandler(SessionManager_ImpersonateUser);
+        RegisterUserIdentityValidators(server);
 
         // The standard OPC UA NodeSet defaults the TrustList file node's Writable / UserWritable
         // properties to false. The SDK's ConfigurationNodeManager does not flip them, so GDS push
@@ -763,9 +949,9 @@ public partial class PlcServer : ReverseConnectServer
 
     private static bool TryEnableWritableOnTrustList(IServerInternal server, NodeId trustListNodeId)
     {
-        foreach (INodeManager nodeManager in server.NodeManager.NodeManagers)
+        foreach (IAsyncNodeManager nodeManager in server.NodeManager.AsyncNodeManagers)
         {
-            if (nodeManager is CustomNodeManager2 customNodeManager &&
+            if (nodeManager is AsyncCustomNodeManager customNodeManager &&
                 customNodeManager.FindPredefinedNode<TrustListState>(trustListNodeId) is TrustListState trustList)
             {
                 if (trustList.Writable != null)
@@ -825,10 +1011,11 @@ public partial class PlcServer : ReverseConnectServer
         }
 
         await base.OnServerStoppingAsync(cancellationToken).ConfigureAwait(false);
+        await DisposeDeferredListenersAsync().ConfigureAwait(false);
 
         if (Config.RunInChaosMode)
         {
-            Chaos = false;
+            await StopChaosAsync().ConfigureAwait(false);
             LogChaosModeStopped();
         }
     }
@@ -837,6 +1024,9 @@ public partial class PlcServer : ReverseConnectServer
     /// Run in chaos mode and randomly delete sessions, subscriptions
     /// inject errors and so on.
     /// </summary>
+    /// <remarks>
+    /// Setting <c>false</c> blocks until the chaos loop ends; the server itself stops it asynchronously.
+    /// </remarks>
     public bool Chaos
     {
         get
@@ -853,15 +1043,26 @@ public partial class PlcServer : ReverseConnectServer
                     _chaosMode = ChaosAsync(_chaosCts.Token);
                 }
             }
-            else if (_chaosMode != null)
+            else
             {
-                _chaosCts.Cancel();
-                _chaosMode.GetAwaiter().GetResult();
-                _chaosCts.Dispose();
-                _chaosMode = null;
-                _chaosCts = null;
+                StopChaosAsync().GetAwaiter().GetResult();
             }
         }
+    }
+
+    private async Task StopChaosAsync()
+    {
+        Task chaosMode = _chaosMode;
+        if (chaosMode == null)
+        {
+            return;
+        }
+
+        _chaosCts.Cancel();
+        await chaosMode.ConfigureAwait(false);
+        _chaosCts.Dispose();
+        _chaosMode = null;
+        _chaosCts = null;
     }
 
     /// <summary>
@@ -871,7 +1072,7 @@ public partial class PlcServer : ReverseConnectServer
     /// </summary>
     public int InjectErrorResponseRate { get; set; }
 
-    private NodeId[] Sessions => ServerInternal.SessionManager
+    private NodeId[] Sessions => CurrentInstance.SessionManager
         .GetSessions()
         .Select(s => s.Id)
         .ToArray();
@@ -892,11 +1093,11 @@ public partial class PlcServer : ReverseConnectServer
         }
         foreach (var session in Sessions)
         {
-            await ServerInternal.CloseSessionAsync(null, session, deleteSubscriptions, ct).ConfigureAwait(false);
+            await CurrentInstance.CloseSessionAsync(null, session, deleteSubscriptions, ct).ConfigureAwait(false);
         }
     }
 
-    private uint[] Subscriptions => ServerInternal.SubscriptionManager
+    private uint[] Subscriptions => CurrentInstance.SubscriptionManager
         .GetSubscriptions()
         .Select(s => s.Id)
         .ToArray();
@@ -937,20 +1138,20 @@ public partial class PlcServer : ReverseConnectServer
             NotifySubscriptionExpiration(subscriptionId);
         }
 
-        await ServerInternal.DeleteSubscriptionAsync(subscriptionId, ct).ConfigureAwait(false);
+        await CurrentInstance.DeleteSubscriptionAsync(subscriptionId, ct).ConfigureAwait(false);
     }
 
     private void NotifySubscriptionExpiration(uint subscriptionId)
     {
         try
         {
-            var subscription = ServerInternal.SubscriptionManager
+            var subscription = CurrentInstance.SubscriptionManager
                 .GetSubscriptions()
                 .FirstOrDefault(s => s.Id == subscriptionId);
             if (subscription != null)
             {
                 var expireMethod = typeof(SubscriptionManager).GetMethod("SubscriptionExpired", BindingFlags.NonPublic | BindingFlags.Instance);
-                expireMethod?.Invoke(ServerInternal.SubscriptionManager, new object[] { subscription });
+                expireMethod?.Invoke(CurrentInstance.SubscriptionManager, new object[] { subscription });
             }
         }
         catch
@@ -998,7 +1199,7 @@ public partial class PlcServer : ReverseConnectServer
                         var session = sessions[Random.Shared.Next(0, sessions.Length)];
                         var delete = Random.Shared.Next() % 2 == 0;
                         LogClosingSession(session, delete);
-                        await ServerInternal.CloseSessionAsync(null, session, delete, ct).ConfigureAwait(false);
+                        await CurrentInstance.CloseSessionAsync(null, session, delete, ct).ConfigureAwait(false);
                         break;
                     case > 10 and < 13:
                         if (InjectErrorResponseRate != 0)
@@ -1064,10 +1265,7 @@ public partial class PlcServer : ReverseConnectServer
         StatusCodes.BadRequestInterrupted,
     };
 
-    protected override OperationContext ValidateRequest(
-        SecureChannelContext secureChannelContext,
-        RequestHeader requestHeader,
-        RequestType requestType)
+    protected override ValueTask OnRequestValidatedAsync(OperationContext context)
     {
         if (InjectErrorResponseRate != 0)
         {
@@ -1079,28 +1277,9 @@ public partial class PlcServer : ReverseConnectServer
                 throw new ServiceResultException(error);
             }
         }
-        return base.ValidateRequest(secureChannelContext, requestHeader, requestType);
+        return ValueTask.CompletedTask;
     }
 #pragma warning restore CA5394 // Do not use insecure randomness
-
-    /// <summary>
-    /// Completes a request without taking the <see cref="StandardServer"/> semaphore.
-    /// </summary>
-    /// <remarks>
-    /// The SDK (1.5.378) implementation blocks synchronously on the same <c>SemaphoreSlim</c> that
-    /// GetEndpoints, FindServers and CreateSession acquire with <c>WaitAsync</c>. When <c>Release</c> grants
-    /// the semaphore to one of those async waiters, its continuation is queued to the local queue of the
-    /// releasing thread-pool thread. If that thread then completes the next request synchronously, it blocks
-    /// here on the semaphore owned by a continuation in its own local queue, which is only stolen by other
-    /// threads once the global queue is empty. On a starved pool (e.g. low CPU limits) that never happens:
-    /// every completed request then parks one more thread forever and GetEndpoints/CreateSession time out.
-    /// <see cref="RequestManager"/> is thread-safe, so the semaphore is not needed. Fixed upstream in
-    /// OPCFoundation/UA-.NETStandard#4503.
-    /// </remarks>
-    protected override void OnRequestComplete(OperationContext context)
-    {
-        ServerInternal.RequestManager.RequestCompleted(context);
-    }
 
     private void AddPublishMetrics(NotificationMessage notificationMessage)
     {
@@ -1108,28 +1287,30 @@ public partial class PlcServer : ReverseConnectServer
         int dataChanges = 0;
         int diagnostics = 0;
 
-        notificationMessage.NotificationData.ForEach(x => {
-            if (x.Body is DataChangeNotification changeNotification)
+        foreach (var notification in notificationMessage.NotificationData)
+        {
+            if (notification.TryGetValue(out DataChangeNotification changeNotification))
             {
                 dataChanges += changeNotification.MonitoredItems.Count;
                 diagnostics += changeNotification.DiagnosticInfos.Count;
             }
-            else if (x.Body is EventNotificationList eventNotification)
+            else if (notification.TryGetValue(out EventNotificationList eventNotification))
             {
                 events += eventNotification.Events.Count;
             }
             else
             {
-                LogUnknownNotification(x.Body.GetType().Name);
+                LogUnknownNotification(notification.TypeId.ToString());
             }
-        });
+        }
 
         MetricsHelper.AddPublishedCount(dataChanges, events);
     }
 
     private NodeId GetSessionId(NodeId authenticationToken) => ServerInternal.SessionManager.GetSession(authenticationToken).Id;
 
-    private string GetSessionName(NodeId authenticationToken) => ServerInternal.SessionManager.GetSession(authenticationToken).SessionDiagnostics.SessionName;
+    private string GetSessionName(NodeId authenticationToken) => ServerInternal.SessionManager
+        .GetSession(authenticationToken).ReadDiagnostics(diagnostics => diagnostics.SessionName);
 
     [LoggerMessage(
         Level = LogLevel.Information,
@@ -1191,6 +1372,11 @@ public partial class PlcServer : ReverseConnectServer
 
     [LoggerMessage(
         Level = LogLevel.Debug,
+        Message = "{Function} cancelled")]
+    partial void LogCancelled(string function);
+
+    [LoggerMessage(
+        Level = LogLevel.Debug,
         Message = "{Function} error: {StatusCode}")]
     partial void LogErrorWithStatusCode(string function, string statusCode, Exception exception);
 
@@ -1203,6 +1389,11 @@ public partial class PlcServer : ReverseConnectServer
         Level = LogLevel.Debug,
         Message = "Unknown notification type: {NotificationType}")]
     partial void LogUnknownNotification(string notificationType);
+
+    [LoggerMessage(
+        Level = LogLevel.Information,
+        Message = "OPC UA listener opened on {EndpointUri} after the server entered the Running state")]
+    partial void LogOpcUaListenerOpened(Uri endpointUri);
 
     [LoggerMessage(
         Level = LogLevel.Warning,
