@@ -51,6 +51,11 @@ public static partial class Namespaces
     public const string OpcPlcDeterministicAlarmsInstance = "http://microsoft.com/Opc/OpcPlc/DetermAlarmsInstance";
 
     /// <summary>
+    /// The namespace for the nodes provided by the plc server for aggregation simulation.
+    /// </summary>
+    public const string OpcPlcAggregation = "http://microsoft.com/Opc/OpcPlc/Aggregation";
+
+    /// <summary>
     /// The namespace for DI nodes.
     /// </summary>
     public const string DI = "http://opcfoundation.org/UA/DI/";

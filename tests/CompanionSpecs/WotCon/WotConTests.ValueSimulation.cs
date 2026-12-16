@@ -19,13 +19,14 @@ public partial class WotConTests
         {
           "@context": "https://www.w3.org/2022/wot/td/v1.1",
           "title": "SimulatedThing",
+          "base": "opcplc-sim://simulated-thing.invalid/",
           "properties": {
-            "temperature": { "type": "number" },
-            "counter":     { "type": "integer" },
-            "running":     { "type": "boolean" },
-            "state":       { "type": "string" },
-            "samples":     { "type": "array", "items": { "type": "integer" } },
-            "static":      { "type": "number", "observable": false }
+            "temperature": { "type": "number", "forms": [{ "href": "temperature" }] },
+            "counter":     { "type": "integer", "forms": [{ "href": "counter" }] },
+            "running":     { "type": "boolean", "forms": [{ "href": "running" }] },
+            "state":       { "type": "string", "forms": [{ "href": "state" }] },
+            "samples":     { "type": "array", "items": { "type": "integer" }, "forms": [{ "href": "samples" }] },
+            "static":      { "type": "number", "observable": false, "forms": [{ "href": "static" }] }
           }
         }
         """;
@@ -142,7 +143,7 @@ public partial class WotConTests
             nodeIds.Should().ContainKey(name);
             var dataValue = await ReadDataValueAsync(nodeIds[name]).ConfigureAwait(false);
             StatusCode.IsGood(dataValue.StatusCode).Should().BeTrue("reading '{0}' should succeed", name);
-            values[name] = dataValue.Value;
+            values[name] = dataValue.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy);
         }
 
         return values;

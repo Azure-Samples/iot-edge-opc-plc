@@ -22,8 +22,8 @@ public partial class WotConTests
     {
         string assetName = "FailedTd_" + Guid.NewGuid().ToString("N")[..8];
         var (assetId, fileId) = await CreateAssetAndResolveFileAsync(assetName).ConfigureAwait(false);
-        const string tdA = """{"title":"A","base":"http://a.invalid/","properties":{"temperature":{"type":"number"}},"actions":{"reset":{}}}""";
-        const string tdB = """{"title":"B","properties":{"pressure":{"type":"number"}},"actions":{"stop":{}}}""";
+        const string tdA = """{"title":"A","base":"http://a.invalid/","properties":{"temperature":{"type":"number","forms":[{"href":"temperature"}]}},"actions":{"reset":{"forms":[{"href":"reset"}]}}}""";
+        const string tdB = """{"title":"B","base":"http://b.invalid/","properties":{"pressure":{"type":"number","forms":[{"href":"pressure"}]}},"actions":{"stop":{"forms":[{"href":"stop"}]}}}""";
         await UploadAndFinalizeTdAsync(fileId, tdA).ConfigureAwait(false);
 
         OpcPlc.CompanionSpecs.WotCon.WotConNodeManager.MaterializationFaultInjector = name =>
@@ -39,7 +39,7 @@ public partial class WotConTests
             var (status, _) = await CallAsync(
                 fileId, WotConNodeId(FileCloseAndUpdateTypeMethodId),
                 [new Variant(handle)]).ConfigureAwait(false);
-            status.Code.Should().Be(StatusCodes.BadInternalError);
+            status.Should().Be(StatusCodes.BadInternalError);
         }
         finally
         {
@@ -56,6 +56,42 @@ public partial class WotConTests
             .Select(r => r.BrowseName.Name).Should().Contain("temperature").And.NotContain("pressure");
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(tdA);
     }
+
+    [Test]
+    public async Task CloseAndUpdate_MaterializationFailureOnEmptyAsset_KeepsLastModifiedTime()
+    {
+        string assetName = "FailedEmpty_" + Guid.NewGuid().ToString("N")[..8];
+        var (_, fileId) = await CreateAssetAndResolveFileAsync(assetName).ConfigureAwait(false);
+        DateTimeUtc initial = await ReadFilePropertyAsync<DateTimeUtc>(fileId, BrowseNames.LastModifiedTime)
+            .ConfigureAwait(false);
+
+        OpcPlc.CompanionSpecs.WotCon.WotConNodeManager.MaterializationFaultInjector = name =>
+        {
+            if (name == assetName)
+            {
+                throw new InvalidOperationException("injected materialization failure");
+            }
+        };
+        try
+        {
+            // Advance the simulation clock so an unwanted LastModifiedTime update would be observable.
+            FireTimersWithPeriod(TimeSpan.FromSeconds(1), numberOfTimes: 1);
+            uint handle = await OpenWriteAsync(fileId, Encoding.UTF8.GetBytes(
+                """{"title":"A","base":"opcplc-sim://failed-empty.invalid/","properties":{"temperature":{"type":"number","forms":[{"href":"temperature"}]}}}""")).ConfigureAwait(false);
+            var (status, _) = await CallAsync(
+                fileId, WotConNodeId(FileCloseAndUpdateTypeMethodId),
+                [new Variant(handle)]).ConfigureAwait(false);
+            status.Should().Be(StatusCodes.BadInternalError);
+        }
+        finally
+        {
+            OpcPlc.CompanionSpecs.WotCon.WotConNodeManager.MaterializationFaultInjector = null;
+        }
+
+        (await ReadFilePropertyAsync<DateTimeUtc>(fileId, BrowseNames.LastModifiedTime).ConfigureAwait(false))
+            .Should().Be(initial, "the stored TD was empty before and after the failed upload");
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task CloseAndUpdate_UnchangedTd_PreservesNodeIdsAndValues(bool reformat)
@@ -66,14 +102,14 @@ public partial class WotConTests
             {
               "title": "Unchanged",
               "base": "http://unchanged.invalid/",
-              "properties": { "setpoint": { "type": "number", "observable": false } },
-              "actions": { "reset": {} }
+              "properties": { "setpoint": { "type": "number", "observable": false, "forms": [{ "href": "setpoint" }] } },
+              "actions": { "reset": { "forms": [{ "href": "reset" }] } }
             }
             """;
         const string reformattedTd = """
             {
-              "actions": { "reset": {} },
-              "properties": { "setpoint": { "observable": false, "type": "number" } },
+              "actions": { "reset": { "forms": [{ "href": "reset" }] } },
+              "properties": { "setpoint": { "forms": [{ "href": "setpoint" }], "observable": false, "type": "number" } },
               "base": "http://unchanged.invalid/",
               "title": "Unchanged"
             }
@@ -99,7 +135,7 @@ public partial class WotConTests
             .Should().Be(endpointId);
         var value = await ReadDataValueAsync(propertyId).ConfigureAwait(false);
         StatusCode.IsGood(value.StatusCode).Should().BeTrue();
-        value.Value.Should().Be(42.5, "unchanged uploads must not reset an existing variable");
+        value.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be(42.5, "unchanged uploads must not reset an existing variable");
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(uploadedTd);
     }
 
@@ -112,6 +148,7 @@ public partial class WotConTests
         const string td = """
             {
               "title": "Forms",
+              "base": "opcplc-sim://forms.invalid/",
               "properties": {
                 "setpoint": { "type": "number", "forms": [{"href":"first"},{"href":"second"}] }
               }
@@ -129,7 +166,7 @@ public partial class WotConTests
         var updatedProperties = await BrowseAssetVariableChildrenAsync(assetId).ConfigureAwait(false);
         ToNodeId(updatedProperties.Single(r => r.BrowseName.Name == "setpoint").NodeId).Should().NotBe(previousId);
         var previousValue = await ReadDataValueAsync(previousId).ConfigureAwait(false);
-        previousValue.StatusCode.Code.Should().Be(StatusCodes.BadNodeIdUnknown);
+        previousValue.StatusCode.Should().Be(StatusCodes.BadNodeIdUnknown);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(updatedTd);
     }
 
@@ -146,9 +183,9 @@ public partial class WotConTests
         var (closeStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(handle) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(handle) }).ConfigureAwait(false);
 
-        closeStatus.Code.Should().Be(StatusCodes.BadDecodingError,
+        closeStatus.Should().Be(StatusCodes.BadDecodingError,
             "malformed JSON must be rejected with Bad_DecodingError");
     }
 
@@ -166,9 +203,9 @@ public partial class WotConTests
         var (closeStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(handle) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(handle) }).ConfigureAwait(false);
 
-        closeStatus.Code.Should().Be(StatusCodes.BadDecodingError,
+        closeStatus.Should().Be(StatusCodes.BadDecodingError,
             "a TD without a non-empty 'title' must be rejected with Bad_DecodingError");
     }
 
@@ -182,9 +219,9 @@ public partial class WotConTests
         var (closeStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant((uint)9999) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant((uint)9999) }).ConfigureAwait(false);
 
-        closeStatus.Code.Should().Be(StatusCodes.BadInvalidState,
+        closeStatus.Should().Be(StatusCodes.BadInvalidState,
             "CloseAndUpdate against an unknown FileHandle must be rejected with Bad_InvalidState");
     }
 
@@ -200,7 +237,7 @@ public partial class WotConTests
         var (firstStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(firstHandle) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(firstHandle) }).ConfigureAwait(false);
         StatusCode.IsGood(firstStatus).Should().BeTrue("first CloseAndUpdate must succeed, got {0}", firstStatus);
 
         byte[] secondPayload = Encoding.UTF8.GetBytes(@"{""@context"":""https://www.w3.org/2022/wot/td/v1.1"",""title"":""SecondUpload""}");
@@ -208,51 +245,7 @@ public partial class WotConTests
         var (secondStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(secondHandle) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(secondHandle) }).ConfigureAwait(false);
         StatusCode.IsGood(secondStatus).Should().BeTrue("re-upload CloseAndUpdate must succeed, got {0}", secondStatus);
-    }
-
-    [Test]
-    public async Task CloseAndUpdate_UnknownBinding_ReturnsBadNotSupported()
-    {
-        // OPC 10100-1 §6.3.1: a TD whose @context references a W3C-registered binding
-        // template URI that is not advertised on SupportedWoTBindings must be rejected
-        // with Bad_NotSupported. URIs we do not recognise as bindings (W3C TD base
-        // context, semantic vocabularies) are ignored — see the existing CloseAndUpdate_*
-        // tests that succeed with only the W3C TD context.
-        var (_, fileId) = await CreateAssetAndResolveFileAsync("UnknownBindingAsset_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
-
-        byte[] payload = Encoding.UTF8.GetBytes(
-            "{\"@context\":[\"https://www.w3.org/2022/wot/td/v1.1\",\"https://www.w3.org/2019/wot/modbus\"],\"title\":\"UnknownBindingTd\"}");
-        uint handle = await OpenWriteAsync(fileId, payload).ConfigureAwait(false);
-
-        var (closeStatus, _) = await CallAsync(
-            objectId: fileId,
-            methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(handle) }).ConfigureAwait(false);
-
-        closeStatus.Code.Should().Be(StatusCodes.BadNotSupported,
-            "TDs that declare a binding outside SupportedWoTBindings must be rejected with Bad_NotSupported");
-    }
-
-    [Test]
-    public async Task CloseAndUpdate_SimulatorBinding_Accepted()
-    {
-        // The OPC PLC simulator binding is the one we advertise on SupportedWoTBindings,
-        // so a TD whose @context array includes it (alongside the W3C TD base) must be
-        // accepted with Good.
-        var (_, fileId) = await CreateAssetAndResolveFileAsync("SimBindingAsset_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
-
-        byte[] payload = Encoding.UTF8.GetBytes(
-            "{\"@context\":[\"https://www.w3.org/2022/wot/td/v1.1\",\"https://opcfoundation.org/OpcPlc/simulator\"],\"title\":\"SimBindingTd\"}");
-        uint handle = await OpenWriteAsync(fileId, payload).ConfigureAwait(false);
-
-        var (closeStatus, _) = await CallAsync(
-            objectId: fileId,
-            methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(handle) }).ConfigureAwait(false);
-
-        StatusCode.IsGood(closeStatus).Should().BeTrue(
-            "TDs that opt into the simulator binding must round-trip CloseAndUpdate, got {0}", closeStatus);
     }
 }

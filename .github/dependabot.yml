@@ -9,6 +9,11 @@ updates:
     directory: "/" # Location of package manifests
     schedule:
       interval: "daily"
+    # Matches the "NuGet package age" check (Microsoft packages are exempt). Dependabot cooldown counts whole
+    # days, so wait 8 to always pass the exact 7-day check.
+    cooldown:
+      default-days: 8
+      exclude: ["Microsoft.*", "System.*"]
   - package-ecosystem: "github-actions"
     directory: "/"
     groups:

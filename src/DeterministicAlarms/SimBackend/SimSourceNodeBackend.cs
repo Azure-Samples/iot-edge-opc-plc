@@ -1,7 +1,6 @@
 ﻿namespace OpcPlc.DeterministicAlarms.SimBackend;
 
 using OpcPlc.DeterministicAlarms.Configuration;
-using System;
 using System.Collections.Generic;
 
 public class SimSourceNodeBackend
@@ -9,6 +8,8 @@ public class SimSourceNodeBackend
     public Dictionary<string, SimAlarmStateBackend> Alarms { get; set; } = new Dictionary<string, SimAlarmStateBackend>();
 
     public string Name { get; internal set; }
+
+    public TimeService TimeService { get; init; } = new TimeService();
 
     public AlarmChangedEventHandler OnAlarmChanged;
 
@@ -23,7 +24,7 @@ public class SimSourceNodeBackend
                 Source = this,
                 Id = alarmConfiguration.Id,
                 Name = alarmConfiguration.Name,
-                Time = DateTime.UtcNow,
+                Time = TimeService.UtcNow(),
                 AlarmType = alarmConfiguration.ObjectType
             };
 

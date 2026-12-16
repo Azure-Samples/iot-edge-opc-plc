@@ -29,10 +29,10 @@ public partial class WotConTests
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Boiler",
               "properties": {
-                "temperature": { "type": "number", "unit": "Cel", "description": "boiler outlet temperature" },
-                "running":     { "type": "boolean", "readOnly": true },
-                "setpoint":    { "type": "number", "writeOnly": true },
-                "samples":     { "type": "array", "items": { "type": "integer" } }
+                "temperature": { "type": "number", "unit": "Cel", "description": "boiler outlet temperature", "forms": [{ "href": "http://boiler.invalid/temperature" }] },
+                "running":     { "type": "boolean", "readOnly": true, "forms": [{ "href": "http://boiler.invalid/running" }] },
+                "setpoint":    { "type": "number", "writeOnly": true, "forms": [{ "href": "http://boiler.invalid/setpoint" }] },
+                "samples":     { "type": "array", "items": { "type": "integer" }, "forms": [{ "href": "http://boiler.invalid/samples" }] }
               }
             }
             """;
@@ -49,13 +49,13 @@ public partial class WotConTests
         var temperatureId = ToNodeId(refs.Single(r => r.BrowseName.Name == "temperature").NodeId);
         var temperatureValue = await ReadDataValueAsync(temperatureId).ConfigureAwait(false);
         StatusCode.IsGood(temperatureValue.StatusCode).Should().BeTrue();
-        temperatureValue.Value.Should().BeOfType<double>();
+        temperatureValue.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeOfType<double>();
 
         // Array of integer → Int64 with ValueRank.OneDimension; seed yields long[].
         var samplesId = ToNodeId(refs.Single(r => r.BrowseName.Name == "samples").NodeId);
         var samplesValue = await ReadDataValueAsync(samplesId).ConfigureAwait(false);
         StatusCode.IsGood(samplesValue.StatusCode).Should().BeTrue();
-        samplesValue.Value.Should().BeOfType<long[]>();
+        samplesValue.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeOfType<long[]>();
     }
 
     [TestCase(false)]
@@ -65,12 +65,13 @@ public partial class WotConTests
         var (assetId, fileId) = await CreateAssetAndResolveFileAsync(
             "Int64Asset_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
         string schema = isArray
-            ? """{ "type": "array", "items": { "type": "integer" }, "observable": false }"""
-            : """{ "type": "integer", "observable": false }""";
+            ? """{ "type": "array", "items": { "type": "integer" }, "observable": false, "forms": [{ "href": "counter" }] }"""
+            : """{ "type": "integer", "observable": false, "forms": [{ "href": "counter" }] }""";
         string td = $$"""
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Int64Properties",
+              "base": "opcplc-sim://int64-properties.invalid/",
               "properties": { "counter": {{schema}} }
             }
             """;
@@ -80,44 +81,48 @@ public partial class WotConTests
         var nodeId = ToNodeId(refs.Single(r => r.BrowseName.Name == "counter").NodeId);
         var response = await Session.ReadAsync(
             null, 0, TimestampsToReturn.Neither,
-            new ReadValueIdCollection
+            new List<ReadValueId>
             {
                 new ReadValueId { NodeId = nodeId, AttributeId = Attributes.DataType },
                 new ReadValueId { NodeId = nodeId, AttributeId = Attributes.ValueRank },
             },
             CancellationToken.None).ConfigureAwait(false);
-        response.Results.Should().HaveCount(2);
-        response.Results.Should().OnlyContain(value => StatusCode.IsGood(value.StatusCode));
-        response.Results[0].Value.Should().Be(DataTypeIds.Int64);
-        response.Results[1].Value.Should().Be(isArray ? ValueRanks.OneDimension : ValueRanks.Scalar);
+        response.Results.ToArray().Should().HaveCount(2);
+        response.Results.ToArray().Should().OnlyContain(value => StatusCode.IsGood(value.StatusCode));
+        response.Results[0].WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be(DataTypeIds.Int64);
+        response.Results[1].WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should()
+            .Be(isArray ? ValueRanks.OneDimension : ValueRanks.Scalar);
 
         var seed = await ReadDataValueAsync(nodeId).ConfigureAwait(false);
         StatusCode.IsGood(seed.StatusCode).Should().BeTrue();
         if (isArray)
         {
-            seed.Value.Should().BeOfType<long[]>().Which.Should().Equal(
-                10_000_000_000L, 10_000_000_001L, 10_000_000_002L);
+            seed.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeOfType<long[]>()
+                .Which.Should().Equal(10_000_000_000L, 10_000_000_001L, 10_000_000_002L);
         }
         else
         {
-            seed.Value.Should().BeOfType<long>().Which.Should().Be(10_000_000_000L);
+            seed.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeOfType<long>()
+                .Which.Should().Be(10_000_000_000L);
         }
 
         long[] values = [long.MinValue, (long)int.MinValue - 1, (long)int.MaxValue + 1, long.MaxValue];
         foreach (long value in values)
         {
-            object writtenValue = isArray ? new long[] { value, 0L } : value;
+            var writtenValue = isArray ? Variant.From(new long[] { value, 0L }.ToArrayOf()) : new Variant(value);
             var status = await WriteValueAsync(nodeId, writtenValue).ConfigureAwait(false);
             StatusCode.IsGood(status).Should().BeTrue("writing Int64 value {0} should succeed", value);
             var read = await ReadDataValueAsync(nodeId).ConfigureAwait(false);
             StatusCode.IsGood(read.StatusCode).Should().BeTrue();
             if (isArray)
             {
-                read.Value.Should().BeOfType<long[]>().Which.Should().Equal(value, 0L);
+                read.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeOfType<long[]>()
+                    .Which.Should().Equal(value, 0L);
             }
             else
             {
-                read.Value.Should().BeOfType<long>().Which.Should().Be(value);
+                read.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeOfType<long>()
+                    .Which.Should().Be(value);
             }
         }
     }
@@ -133,10 +138,11 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "AccessLevels",
+              "base": "modbus+tcp://access-levels.invalid:502/1",
               "properties": {
-                "ro":  { "type": "number", "readOnly": true },
-                "wo":  { "type": "number", "writeOnly": true },
-                "rw":  { "type": "number" }
+                "ro":  { "type": "number", "readOnly": true, "forms": [{ "href": "0?quantity=1" }] },
+                "wo":  { "type": "number", "writeOnly": true, "forms": [{ "href": "1?quantity=1" }] },
+                "rw":  { "type": "number", "forms": [{ "href": "2?quantity=1" }] }
               }
             }
             """;
@@ -164,8 +170,9 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "WithUnit",
+              "base": "opc.tcp://with-unit.invalid:4840",
               "properties": {
-                "temperature": { "type": "number", "unit": "Cel" }
+                "temperature": { "type": "number", "unit": "Cel", "forms": [{ "href": "?id=ns=2;s=Temperature" }] }
               }
             }
             """;
@@ -185,15 +192,15 @@ public partial class WotConTests
         };
         var browseResp = await Session.BrowseAsync(
             null, null, 0,
-            new BrowseDescriptionCollection { propertyBrowse },
+            new List<BrowseDescription> { propertyBrowse },
             CancellationToken.None).ConfigureAwait(false);
-        var euRef = browseResp.Results[0].References
+        var euRef = browseResp.Results[0].References.ToArray()
             .SingleOrDefault(r => r.BrowseName.Name == BrowseNames.EngineeringUnits);
         euRef.Should().NotBeNull("temperature must expose an EngineeringUnits property");
 
         var euValue = await ReadDataValueAsync(ToNodeId(euRef.NodeId)).ConfigureAwait(false);
         StatusCode.IsGood(euValue.StatusCode).Should().BeTrue();
-        var eu = ExtensionObject.ToEncodeable(euValue.Value as ExtensionObject) as EUInformation;
+        var eu = ExtensionObject.ToEncodeable((ExtensionObject)euValue.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy)) as EUInformation;
         eu.Should().NotBeNull();
         eu.DisplayName.Text.Should().Be("Cel");
     }
@@ -210,7 +217,8 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "First",
-              "properties": { "alpha": { "type": "number" } }
+              "base": "opcplc-sim://replace-properties.invalid/",
+              "properties": { "alpha": { "type": "number", "forms": [{ "href": "alpha" }] } }
             }
             """;
         await UploadAndFinalizeTdAsync(fileId, firstTd).ConfigureAwait(false);
@@ -222,7 +230,8 @@ public partial class WotConTests
             {
               "@context": "https://www.w3.org/2022/wot/td/v1.1",
               "title": "Second",
-              "properties": { "beta": { "type": "boolean" } }
+              "base": "opcplc-sim://replace-properties.invalid/",
+              "properties": { "beta": { "type": "boolean", "forms": [{ "href": "beta" }] } }
             }
             """;
         await UploadAndFinalizeTdAsync(fileId, secondTd).ConfigureAwait(false);

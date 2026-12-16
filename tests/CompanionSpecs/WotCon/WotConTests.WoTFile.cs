@@ -23,7 +23,7 @@ public partial class WotConTests
             "ReadTd_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().BeEmpty();
 
-        const string firstTd = "{\"title\":\"Readback \u00e9\",\"properties\":{\"temperature\":{\"type\":\"number\"}}}";
+        const string firstTd = "{\"title\":\"Readback \u00e9\",\"base\":\"opcplc-sim://readback.invalid/\",\"properties\":{\"temperature\":{\"type\":\"number\",\"forms\":[{\"href\":\"temperature\"}]}}}";
         await UploadAndFinalizeTdAsync(fileId, firstTd).ConfigureAwait(false);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(firstTd);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(firstTd, "each read starts at position zero");
@@ -32,7 +32,7 @@ public partial class WotConTests
         var (status, _) = await CallAsync(
             fileId, WotConNodeId(FileCloseAndUpdateTypeMethodId),
             [new Variant(handle)]).ConfigureAwait(false);
-        status.Code.Should().Be(StatusCodes.BadDecodingError);
+        status.Should().Be(StatusCodes.BadDecodingError);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(firstTd);
 
         const string secondTd = """{"title":"Updated readback"}""";
@@ -45,7 +45,7 @@ public partial class WotConTests
     {
         var (_, fileId) = await CreateAssetAndResolveFileAsync(
             "SizeTd_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
-        const string td = """{"title":"Size","properties":{"temperature":{"type":"number"}}}""";
+        const string td = """{"title":"Size","base":"opcplc-sim://size.invalid/","properties":{"temperature":{"type":"number","forms":[{"href":"temperature"}]}}}""";
         ulong expectedSize = (ulong)Encoding.UTF8.GetByteCount(td);
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
         (await ReadFilePropertyAsync<ulong>(fileId, BrowseNames.Size).ConfigureAwait(false)).Should().Be(expectedSize);
@@ -56,7 +56,7 @@ public partial class WotConTests
         var (rejectedStatus, _) = await CallAsync(
             fileId, WotConNodeId(FileCloseAndUpdateTypeMethodId),
             [new Variant(rejected)]).ConfigureAwait(false);
-        rejectedStatus.Code.Should().Be(StatusCodes.BadDecodingError);
+        rejectedStatus.Should().Be(StatusCodes.BadDecodingError);
         (await ReadFilePropertyAsync<ulong>(fileId, BrowseNames.Size).ConfigureAwait(false))
             .Should().Be(expectedSize, "a rejected upload must not change Size");
 
@@ -75,20 +75,22 @@ public partial class WotConTests
     {
         var (_, fileId) = await CreateAssetAndResolveFileAsync(
             "ModifiedTd_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
-        const string td = """{"title":"Modified","properties":{"temperature":{"type":"number"}}}""";
+        const string td = """{"title":"Modified","base":"opcplc-sim://modified.invalid/","properties":{"temperature":{"type":"number","forms":[{"href":"temperature"}]}}}""";
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
-        DateTime initial = await ReadFilePropertyAsync<DateTime>(fileId, BrowseNames.LastModifiedTime)
+        DateTimeUtc initial = await ReadFilePropertyAsync<DateTimeUtc>(fileId, BrowseNames.LastModifiedTime)
             .ConfigureAwait(false);
 
-        await Task.Delay(20).ConfigureAwait(false);
+        // LastModifiedTime follows the simulation clock; advance it so a modification is observable.
+        FireTimersWithPeriod(TimeSpan.FromSeconds(1), numberOfTimes: 1);
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
-        (await ReadFilePropertyAsync<DateTime>(fileId, BrowseNames.LastModifiedTime).ConfigureAwait(false))
+        (await ReadFilePropertyAsync<DateTimeUtc>(fileId, BrowseNames.LastModifiedTime).ConfigureAwait(false))
             .Should().Be(initial, "identical bytes are not a modification");
 
-        const string reformatted = """{ "title": "Modified", "properties": { "temperature": { "type": "number" } } }""";
+        const string reformatted = """{ "title": "Modified", "base": "opcplc-sim://modified.invalid/", "properties": { "temperature": { "type": "number", "forms": [ { "href": "temperature" } ] } } }""";
         await UploadAndFinalizeTdAsync(fileId, reformatted).ConfigureAwait(false);
-        (await ReadFilePropertyAsync<DateTime>(fileId, BrowseNames.LastModifiedTime).ConfigureAwait(false))
-            .Should().BeAfter(initial, "read-back bytes changed even though the TD is semantically equal");
+        DateTimeUtc modified = await ReadFilePropertyAsync<DateTimeUtc>(fileId, BrowseNames.LastModifiedTime)
+            .ConfigureAwait(false);
+        (modified > initial).Should().BeTrue("read-back bytes changed even though the TD is semantically equal");
         (await ReadFilePropertyAsync<ulong>(fileId, BrowseNames.Size).ConfigureAwait(false))
             .Should().Be((ulong)Encoding.UTF8.GetByteCount(reformatted));
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().Be(reformatted);
@@ -104,12 +106,12 @@ public partial class WotConTests
         var (_, outputs) = await CallAsync(
             fileId, new NodeId(Methods.FileType_Open, 0),
             [new Variant((byte)1)]).ConfigureAwait(false);
-        uint handle = Convert.ToUInt32(outputs[0].Value);
+        uint handle = Convert.ToUInt32(outputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy));
         var (positionStatus, positionOutputs) = await CallAsync(
             fileId, new NodeId(Methods.FileType_GetPosition, 0),
             [new Variant(handle)]).ConfigureAwait(false);
         StatusCode.IsGood(positionStatus).Should().BeTrue();
-        positionOutputs[0].Value.Should().Be(0ul);
+        positionOutputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().Be(0ul);
         var (setPositionStatus, _) = await CallAsync(
             fileId, new NodeId(Methods.FileType_SetPosition, 0),
             [new Variant(handle), new Variant(0ul)]).ConfigureAwait(false);
@@ -117,20 +119,20 @@ public partial class WotConTests
 
         var (writeStatus, _) = await CallAsync(
             fileId, new NodeId(Methods.FileType_Write, 0),
-            [new Variant(handle), new Variant(Encoding.UTF8.GetBytes("""{"title":"Wrong"}"""))])
+            [new Variant(handle), Variant.From((ByteString)Encoding.UTF8.GetBytes("""{"title":"Wrong"}"""))])
             .ConfigureAwait(false);
-        writeStatus.Code.Should().Be(StatusCodes.BadInvalidState);
+        writeStatus.Should().Be(StatusCodes.BadInvalidState);
 
         var (updateStatus, _) = await CallAsync(
             fileId, WotConNodeId(FileCloseAndUpdateTypeMethodId),
             [new Variant(handle)]).ConfigureAwait(false);
-        updateStatus.Code.Should().Be(StatusCodes.BadInvalidState);
+        updateStatus.Should().Be(StatusCodes.BadInvalidState);
 
         var (readStatus, readOutputs) = await CallAsync(
             fileId, new NodeId(Methods.FileType_Read, 0),
             [new Variant(handle), new Variant(1024)]).ConfigureAwait(false);
         StatusCode.IsGood(readStatus).Should().BeTrue("a rejected update must leave the read handle open");
-        Encoding.UTF8.GetString((byte[])readOutputs[0].Value).Should().Be(td);
+        Encoding.UTF8.GetString(readOutputs[0].GetByteString().Span.ToArray()).Should().Be(td);
         var (closeStatus, _) = await CallAsync(
             fileId, new NodeId(Methods.FileType_Close, 0),
             [new Variant(handle)]).ConfigureAwait(false);
@@ -148,7 +150,7 @@ public partial class WotConTests
         var (_, outputs) = await CallAsync(
             fileId, new NodeId(Methods.FileType_Open, 0),
             [new Variant((byte)1)]).ConfigureAwait(false);
-        uint handle = Convert.ToUInt32(outputs[0].Value);
+        uint handle = Convert.ToUInt32(outputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy));
 
         const string secondTd = """{"title":"Replacement"}""";
         await UploadAndFinalizeTdAsync(fileId, secondTd).ConfigureAwait(false);
@@ -156,7 +158,7 @@ public partial class WotConTests
             fileId, new NodeId(Methods.FileType_Read, 0),
             [new Variant(handle), new Variant(1024)]).ConfigureAwait(false);
         StatusCode.IsGood(readStatus).Should().BeTrue();
-        Encoding.UTF8.GetString((byte[])readOutputs[0].Value).Should().Be(firstTd);
+        Encoding.UTF8.GetString(readOutputs[0].GetByteString().Span.ToArray()).Should().Be(firstTd);
         var (closeStatus, _) = await CallAsync(
             fileId, new NodeId(Methods.FileType_Close, 0),
             [new Variant(handle)]).ConfigureAwait(false);
@@ -185,7 +187,7 @@ public partial class WotConTests
         var (status, _) = await CallAsync(
             fileId, new NodeId(Methods.FileType_Open, 0),
             [new Variant(mode)]).ConfigureAwait(false);
-        status.Code.Should().Be(StatusCodes.BadInvalidArgument);
+        status.Should().Be(StatusCodes.BadInvalidArgument);
     }
 
     [Test]
@@ -197,11 +199,11 @@ public partial class WotConTests
         var (openStatus, openOutputs) = await CallAsync(
             objectId: fileId,
             methodId: new NodeId(Methods.FileType_Open, 0),
-            arguments: new VariantCollection { new Variant((byte)6) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant((byte)6) }).ConfigureAwait(false);
 
         StatusCode.IsGood(openStatus).Should().BeTrue("Open should succeed, got status {0}", openStatus);
         openOutputs.Should().HaveCountGreaterThanOrEqualTo(1);
-        uint handle = Convert.ToUInt32(openOutputs[0].Value);
+        uint handle = Convert.ToUInt32(openOutputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy));
         handle.Should().BeGreaterThan(0u, "Open should return a non-zero file handle");
 
         // Write a small TD-ish payload.
@@ -209,10 +211,10 @@ public partial class WotConTests
         var (writeStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: new NodeId(Methods.FileType_Write, 0),
-            arguments: new VariantCollection
+            arguments: new List<Variant>
             {
                 new Variant(handle),
-                new Variant(payload),
+                Variant.From((ByteString)payload),
             }).ConfigureAwait(false);
 
         StatusCode.IsGood(writeStatus).Should().BeTrue("Write should succeed, got status {0}", writeStatus);
@@ -221,7 +223,7 @@ public partial class WotConTests
         var (closeStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(handle) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(handle) }).ConfigureAwait(false);
 
         StatusCode.IsGood(closeStatus).Should().BeTrue(
             "CloseAndUpdate should succeed, got status {0}", closeStatus);
@@ -236,26 +238,26 @@ public partial class WotConTests
         var (_, openOutputs) = await CallAsync(
             objectId: fileId,
             methodId: new NodeId(Methods.FileType_Open, 0),
-            arguments: new VariantCollection { new Variant((byte)6) }).ConfigureAwait(false);
-        uint handle = Convert.ToUInt32(openOutputs[0].Value);
+            arguments: new List<Variant> { new Variant((byte)6) }).ConfigureAwait(false);
+        uint handle = Convert.ToUInt32(openOutputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy));
 
         var (closeStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: new NodeId(Methods.FileType_Close, 0),
-            arguments: new VariantCollection { new Variant(handle) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(handle) }).ConfigureAwait(false);
         StatusCode.IsGood(closeStatus).Should().BeTrue();
 
         // Subsequent Write on the released handle must be rejected.
         var (writeStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: new NodeId(Methods.FileType_Write, 0),
-            arguments: new VariantCollection
+            arguments: new List<Variant>
             {
                 new Variant(handle),
                 new Variant(new byte[] { 1, 2, 3 }),
             }).ConfigureAwait(false);
 
-        writeStatus.Code.Should().Be(StatusCodes.BadInvalidArgument,
+        writeStatus.Should().Be(StatusCodes.BadInvalidArgument,
             "writing on a released handle must fail with BadInvalidArgument");
     }
 
@@ -275,21 +277,21 @@ public partial class WotConTests
         var (_, openOutputs) = await CallAsync(
             objectId: fileId,
             methodId: new NodeId(Methods.FileType_Open, 0),
-            arguments: new VariantCollection { new Variant((byte)6) }).ConfigureAwait(false);
-        uint handle = Convert.ToUInt32(openOutputs[0].Value);
+            arguments: new List<Variant> { new Variant((byte)6) }).ConfigureAwait(false);
+        uint handle = Convert.ToUInt32(openOutputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy));
 
         byte[] tooLarge = new byte[MaxByteStringLength + 1];
 
         var (writeStatus, _) = await CallAsync(
             objectId: fileId,
             methodId: new NodeId(Methods.FileType_Write, 0),
-            arguments: new VariantCollection
+            arguments: new List<Variant>
             {
                 new Variant(handle),
-                new Variant(tooLarge),
+                Variant.From((ByteString)tooLarge),
             }).ConfigureAwait(false);
 
-        writeStatus.Code.Should().Be(StatusCodes.BadRequestTooLarge,
+        writeStatus.Should().Be(StatusCodes.BadRequestTooLarge,
             "Write past MaxByteStringLength must be rejected with Bad_RequestTooLarge");
     }
 
@@ -309,16 +311,16 @@ public partial class WotConTests
         var (_, openAOutputs) = await CallAsync(
             objectId: fileA,
             methodId: new NodeId(Methods.FileType_Open, 0),
-            arguments: new VariantCollection { new Variant((byte)6) }).ConfigureAwait(false);
-        uint handleA = Convert.ToUInt32(openAOutputs[0].Value);
+            arguments: new List<Variant> { new Variant((byte)6) }).ConfigureAwait(false);
+        uint handleA = Convert.ToUInt32(openAOutputs[0].AsBoxedObject(Variant.BoxingBehavior.Legacy));
 
         var (writeAStatus, _) = await CallAsync(
             objectId: fileA,
             methodId: new NodeId(Methods.FileType_Write, 0),
-            arguments: new VariantCollection
+            arguments: new List<Variant>
             {
                 new Variant(handleA),
-                new Variant(Encoding.UTF8.GetBytes(@"{""@context"":""https://www.w3.org/2022/wot/td/v1.1"",""title"":""IsoA""}")),
+                Variant.From((ByteString)Encoding.UTF8.GetBytes(@"{""@context"":""https://www.w3.org/2022/wot/td/v1.1"",""title"":""IsoA""}")),
             }).ConfigureAwait(false);
         StatusCode.IsGood(writeAStatus).Should().BeTrue();
 
@@ -326,19 +328,19 @@ public partial class WotConTests
         var (writeAOnBStatus, _) = await CallAsync(
             objectId: fileB,
             methodId: new NodeId(Methods.FileType_Write, 0),
-            arguments: new VariantCollection
+            arguments: new List<Variant>
             {
                 new Variant(handleA),
-                new Variant(Encoding.UTF8.GetBytes("should-not-land")),
+                Variant.From((ByteString)Encoding.UTF8.GetBytes("should-not-land")),
             }).ConfigureAwait(false);
-        writeAOnBStatus.Code.Should().Be(StatusCodes.BadInvalidArgument,
+        writeAOnBStatus.Should().Be(StatusCodes.BadInvalidArgument,
             "a handle minted by asset A.Open must not be valid on asset B");
 
         // A's CloseAndUpdate still finalizes only A's buffer.
         var (closeAStatus, _) = await CallAsync(
             objectId: fileA,
             methodId: WotConNodeId(FileCloseAndUpdateTypeMethodId),
-            arguments: new VariantCollection { new Variant(handleA) }).ConfigureAwait(false);
+            arguments: new List<Variant> { new Variant(handleA) }).ConfigureAwait(false);
         StatusCode.IsGood(closeAStatus).Should().BeTrue();
     }
 
@@ -373,10 +375,10 @@ public partial class WotConTests
 
         var resp = await Session.BrowseAsync(
             null, null, 0,
-            new BrowseDescriptionCollection { bd },
+            new List<BrowseDescription> { bd },
             CancellationToken.None).ConfigureAwait(false);
-        resp.Results.Should().ContainSingle();
-        var children = resp.Results[0].References;
+        resp.Results.ToArray().Should().ContainSingle();
+        var children = resp.Results[0].References.ToArray();
 
         var variableNames = children
             .Where(r => r.NodeClass == NodeClass.Variable)

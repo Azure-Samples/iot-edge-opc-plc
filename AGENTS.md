@@ -3,7 +3,7 @@
 ## Project Overview
 
 OPC UA PLC server simulator for Azure IoT Edge. Generates random data, anomalies,
-alarms, and supports user-defined nodes. Built with C# 12 / .NET 10.0, using the
+alarms, and supports user-defined nodes. Built with C# 12 / .NET 11.0, using the
 OPC Foundation UA SDK and ASP.NET Core for web hosting.
 
 ## Build Commands
@@ -40,7 +40,7 @@ docker build -f Dockerfile.release -t iotedge/opc-plc .
 
 ```
 src/                          # Main application
-  opc-plc.csproj              # Target: net10.0, LangVersion: Preview
+  opc-plc.csproj              # Target: net11.0, LangVersion: Preview
   Program.cs                  # Entry point
   OpcPlcServer.cs             # Server orchestration, plugin loading
   PlcServer.cs                # OPC UA StandardServer override
@@ -59,7 +59,7 @@ tests/                        # Integration tests (NUnit)
   PlcSimulatorFixture.cs      # Starts real OPC PLC server with mocked time
   SimulatorTestsBase.cs       # Base class for read/write tests
   MonitoringTestsBase.cs      # Base class for subscription/event tests
-tools/scripts/                # PowerShell CI/build scripts
+tools/scripts/                # Developer scripts (e.g. local aggregation simulation deployment)
 ```
 
 ## Code Style Guidelines
@@ -144,13 +144,17 @@ public class MyPluginNode(TimeService timeService, ILogger logger)
     : PluginNodeBase(timeService, logger), IPluginNodes
 {
     public void AddOptions(Mono.Options.OptionSet optionSet) { ... }
-    public void AddToAddressSpace(FolderState telemetry, FolderState methods, PlcNodeManager mgr) { ... }
+    public ValueTask AddToAddressSpaceAsync(FolderState telemetry, FolderState methods,
+      PlcNodeManager mgr, CancellationToken cancellationToken = default) { ... }
     public void StartSimulation() { ... }
     public void StopSimulation() { ... }
 }
 ```
 
 Plugins are discovered via **reflection** at runtime -- any non-abstract class implementing `IPluginNodes` is instantiated with `(TimeService, ILogger)` constructor arguments.
+
+Registration is awaited sequentially by the native async `PlcNodeManager`. Propagate cancellation;
+return `ValueTask.CompletedTask` for purely in-memory construction and await SDK model registration.
 
 ### Dependency Injection
 - **Manual constructor injection** (no DI container for core domain objects)
@@ -198,6 +202,12 @@ public async Task Telemetry_ChangesWithPeriod(string id, Type type, uint period,
 Tests also use `.ConfigureAwait(false)` on all awaits, matching production code.
 
 ## CI/CD
-- **Azure DevOps Pipelines** (`azure-pipelines.yml`): builds solution, runs tests (30-min timeout), builds Docker images
+- **GitHub Actions** (`.github/workflows/build.yml`): builds Debug and Release, runs tests (30-min timeout) on PRs and pushes to `main`/`release/**`
+- **NuGet package age** (`tools/scripts/check_nuget_package_age.py`): fails when a direct or transitive package version was published less than 7 days ago (to the second); packages owned by `Microsoft` on nuget.org are exempt. Dependabot uses a matching cooldown
 - **GitHub Actions**: CodeQL security scanning on push/PR to `main`
-- **Versioning**: Nerdbank.GitVersioning (`version.json`, current: 2.12.x)
+- **Publishing**: container images (MCR) and the NuGet package are published by an internal Microsoft pipeline; this repo has no publishing code or credentials
+- **Versioning**: Nerdbank.GitVersioning (`version.json`); released versions are the [GitHub releases](https://github.com/Azure-Samples/iot-edge-opc-plc/releases).
+  `version.json` contains only `major.minor` (e.g. `2.15`); the patch is `version height + versionHeightOffset` and increments automatically, so do not bump it per PR.
+  The version height counts commits since `version` last changed; the commit that changes it has height 1.
+  For a new major/minor, change `version` and set `versionHeightOffset` to `-1` in the same PR, so the first build is `x.y.0` (a left-over offset would carry over, e.g. `2.16.18`).
+  Otherwise do not change `versionHeightOffset`; only increase it to skip patch numbers, never decrease it. Never add a prerelease suffix
