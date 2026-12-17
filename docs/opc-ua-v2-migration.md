@@ -1,6 +1,6 @@
 # OPC UA 2.0 migration
 
-Status as of **2026-12-07**: OPC PLC uses exact **2.0.3** SDK packages.
+Status as of **2026-12-17**: OPC PLC uses exact **2.0.4** SDK packages.
 Debug and Release builds use the same public SDK packages, including the model generator.
 The PLC's Debug configuration and debugger image remain available, but SDK binaries are Release-built.
 Test clients now use native runtime type loading and managed
@@ -10,6 +10,40 @@ Debug configuration described here. Recorded main-integration Release and
 Debug suites each passed **908 tests, 0 failed, 0 skipped**; the earlier 903-test results predate main
 integration. A hosted run passed Linux build/tests and image validation for the published
 head. Review fixes described below are local follow-up changes, not covered by that hosted run.
+
+### Official SDK 2.0.4 adoption
+
+All seven central pins, including the model generator, and the standalone sample client use
+`[2.0.4]`. The [2.0.4 release notes](https://github.com/OPCFoundation/UA-.NETStandard/releases/tag/2.0.4)
+list no API breaks since 2.0.3. The applicable [migration guides at review time](https://github.com/OPCFoundation/UA-.NETStandard/tree/d9582cbc26eecb7a2c83adf20549836d535f61e3/docs/migrate)
+are `2.0.x` and `2.0.3`.
+
+- **Event history:** a filter with both valid and invalid select clauses can have a good overall
+  status. Unlike subscriptions, HistoryRead cannot return per-clause errors. The PLC now checks
+  `HasSelectClauseErrors` as well as `Status`, matching the SDK's `AsyncCustomNodeManager` check
+  before dispatch. Both mixed and wholly invalid filters must return `BadEventFilterInvalid`
+  without a continuation point.
+- **Authentication and endpoints:** the SDK now scopes user lockouts by account and client.
+  The PLC uses the SDK's defaults. The change to anonymous token advertisement on WSS does not
+  apply to the PLC's `opc.tcp` endpoints. Anonymous access and `--daa` are unchanged.
+- **Migration checks:** the 2.0.4 migration analyzer was run without its compatibility shims.
+  Compiler diagnostics cover obsolete APIs, including `UA0031`, separately. The async factories,
+  managed clients, GDS `ApplyChanges` calls, model-change tracking and separate simulation clock
+  described below remain applicable.
+- **Future 2.1 work:** the [2.1 guide](https://github.com/OPCFoundation/UA-.NETStandard/tree/d9582cbc26eecb7a2c83adf20549836d535f61e3/docs/migrate/2.1)
+  changes the server and node-manager contracts. Revisit `ReverseConnectServer`, configuration
+  and diagnostics managers, WoT-Con `CallAsync`, historian overrides, and variable and method
+  callbacks when targeting 2.1. These are supported 2.0.4 APIs, not 2.0.4 migration failures.
+
+Validation on Windows with .NET SDK 11.0.101:
+
+- Debug and Release builds: zero warnings or errors. No migration diagnostics from the 26 analyzer
+  rules on the application, tests or standalone sample, including informational diagnostics.
+- Release with all 11 direct and transitive OPC Foundation packages restored from NuGet.org into
+  an empty cache: **1,277 passed, 0 failed, 2 skipped** (existing pending-key layout cases).
+- Standalone consumer against the locally built package: **8 passed**. The configured package
+  mirror did not list 2.0.4 on a cold restore. A temporary NuGet configuration mapped
+  `OPCFoundation.*` to the official NuGet.org v2 feed and kept dependency auditing enabled.
 
 ### Official SDK 2.0.3 adoption
 
