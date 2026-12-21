@@ -171,7 +171,8 @@ public partial class PlcNodeManager
 
             var filterContext = new FilterContext(
                 Server.NamespaceUris, Server.TypeTree, context.OperationContext, Server.Telemetry);
-            if (ServiceResult.IsBad(details.Filter.Validate(filterContext).Status))
+            EventFilter.Result validation = details.Filter.Validate(filterContext);
+            if (ServiceResult.IsBad(validation.Status) || validation.HasSelectClauseErrors)
             {
                 return StatusCodes.BadEventFilterInvalid;
             }

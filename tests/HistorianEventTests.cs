@@ -137,8 +137,9 @@ public class HistorianEventTests() : SubscriptionTestsBase(["--historian"])
         result.ContinuationPoint.IsEmpty.Should().BeTrue();
     }
 
-    [Test]
-    public async Task InvalidSelectClauseIsRejected()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task InvalidSelectClauseIsRejected(bool includeValidClause)
     {
         DateTimeUtc latest = await LatestEventTimeAsync().ConfigureAwait(false);
         SimpleAttributeOperand invalid = CreateOperand(BrowseNames.Message);
@@ -147,7 +148,10 @@ public class HistorianEventTests() : SubscriptionTestsBase(["--historian"])
         {
             StartTime = latest.Add(TimeSpan.FromMinutes(-5)),
             EndTime = latest,
-            Filter = new EventFilter { SelectClauses = new[] { invalid }.ToArrayOf() }
+            Filter = new EventFilter
+            {
+                SelectClauses = includeValidClause ? [CreateOperand(BrowseNames.Time), invalid] : [invalid]
+            }
         };
 
         HistoryReadResult result = await ReadEventHistoryAsync(details).ConfigureAwait(false);
