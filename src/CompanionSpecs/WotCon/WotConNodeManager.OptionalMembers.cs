@@ -558,6 +558,27 @@ public partial class WotConNodeManager
         return ServiceResult.Good;
     }
 
+    /// <summary>
+    /// Rejects a TD whose <c>uav:BrowseName</c> values give two actions the same Method
+    /// BrowseName, because clients could not tell the Methods apart by browse path.
+    /// </summary>
+    private ServiceResult ValidateActionBrowseNames(ThingDescriptionInfo td)
+    {
+        var actionsByBrowseName = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var action in td.Actions.Values)
+        {
+            if (!actionsByBrowseName.TryAdd(action.BrowseName, action.Name))
+            {
+                return RejectThingDescription(
+                    StatusCodes.BadDecodingError,
+                    $"Actions '{actionsByBrowseName[action.BrowseName]}' and '{action.Name}' " +
+                    $"have the same BrowseName '{action.BrowseName}'.");
+            }
+        }
+
+        return ServiceResult.Good;
+    }
+
     private ServiceResult RejectThingDescription(StatusCode statusCode, string message)
     {
         _logger?.LogWarning("[WotCon] Thing Description rejected ({StatusCode}): {Message}",

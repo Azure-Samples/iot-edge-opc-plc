@@ -176,7 +176,7 @@ public partial class WotConTests
         await UploadAndFinalizeTdAsync(fileId, firstTd).ConfigureAwait(false);
 
         var firstMethodRefs = await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false);
-        firstMethodRefs.Should().Contain(r => r.BrowseName.Name == "alpha");
+        var alphaMethodId = ToNodeId(firstMethodRefs.Single(r => r.BrowseName.Name == "alpha").NodeId);
 
         const string secondTd = """
             {
@@ -192,6 +192,238 @@ public partial class WotConTests
         secondMethodRefs.Should().Contain(r => r.BrowseName.Name == "beta");
         secondMethodRefs.Should().NotContain(r => r.BrowseName.Name == "alpha",
             "re-upload must drop methods from the previous TD generation");
+        await AssertMethodIsGoneAsync(assetId, alphaMethodId).ConfigureAwait(false);
+    }
+
+    [Test]
+    public async Task ChillerTd_ActionMapsToCallableMethod()
+    {
+        var (assetId, _) = await CreateChillerAssetAsync().ConfigureAwait(false);
+
+        var methodRef = (await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false))
+            .Should().ContainSingle(r => r.BrowseName.Name == "SetTemperature").Subject;
+        methodRef.BrowseName.NamespaceIndex.Should().Be(WotConNamespaceIndex);
+        methodRef.DisplayName.Text.Should().Be("Set Temperature");
+        var methodId = ToNodeId(methodRef.NodeId);
+
+        var inputs = await ReadArgumentArrayAsync(methodId, BrowseNames.InputArguments).ConfigureAwait(false);
+        inputs.Select(a => (a.Name, a.DataType, a.ValueRank)).Should().Equal(
+            ("target", DataTypeIds.Double, ValueRanks.Scalar));
+        var outputs = await ReadArgumentArrayAsync(methodId, BrowseNames.OutputArguments).ConfigureAwait(false);
+        outputs.Select(a => (a.Name, a.DataType, a.ValueRank)).Should().Equal(
+            ("accepted", DataTypeIds.Boolean, ValueRanks.Scalar),
+            ("effectiveTarget", DataTypeIds.Double, ValueRanks.Scalar));
+
+        (await ReadArgumentsDescriptionAsync(methodId, BrowseNames.InputArguments).ConfigureAwait(false))
+            .Should().Be("SetTemperatureInput");
+        (await ReadArgumentsDescriptionAsync(methodId, BrowseNames.OutputArguments).ConfigureAwait(false))
+            .Should().Be("SetTemperatureOutput");
+
+        var (status, values) = await CallAsync(assetId, methodId, [new Variant(22.5)]).ConfigureAwait(false);
+        StatusCode.IsGood(status).Should().BeTrue("the call should succeed, got {0}", status);
+        values.Should().HaveCount(2);
+        values[0].AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeOfType<bool>();
+        values[1].AsBoxedObject(Variant.BoxingBehavior.Legacy).Should().BeOfType<double>();
+    }
+
+    [Test]
+    public async Task ChillerTd_InputOnlyAction_HasNoOutputArguments()
+    {
+        var (assetId, _) = await CreateChillerAssetAsync().ConfigureAwait(false);
+        var methodId = await FindActionMethodAsync(assetId, "AcknowledgeAlarm").ConfigureAwait(false);
+
+        (await BrowsePropertyNamesAsync(methodId).ConfigureAwait(false))
+            .Should().Equal(BrowseNames.InputArguments);
+        var (status, outputs) = await CallAsync(assetId, methodId, [new Variant("alarm-1")]).ConfigureAwait(false);
+        StatusCode.IsGood(status).Should().BeTrue("the call should succeed, got {0}", status);
+        outputs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task ActionCall_InvalidArguments_AreRejected()
+    {
+        var (assetId, _) = await CreateChillerAssetAsync().ConfigureAwait(false);
+        var methodId = await FindActionMethodAsync(assetId, "SetTemperature").ConfigureAwait(false);
+
+        (await CallAsync(assetId, methodId, []).ConfigureAwait(false))
+            .Status.Should().Be(StatusCodes.BadArgumentsMissing);
+        (await CallAsync(assetId, methodId, [new Variant(22.5), new Variant(1.0)]).ConfigureAwait(false))
+            .Status.Should().Be(StatusCodes.BadTooManyArguments);
+        (await CallAsync(assetId, methodId, [new Variant("warm")]).ConfigureAwait(false))
+            .Status.Should().Be(StatusCodes.BadInvalidArgument);
+    }
+
+    [Test]
+    public async Task ActionCall_OnOtherAsset_IsRejected()
+    {
+        var (firstAssetId, _) = await CreateChillerAssetAsync().ConfigureAwait(false);
+        var (secondAssetId, _) = await CreateChillerAssetAsync().ConfigureAwait(false);
+        var methodId = await FindActionMethodAsync(firstAssetId, "SetTemperature").ConfigureAwait(false);
+
+        var (status, _) = await CallAsync(secondAssetId, methodId, [new Variant(22.5)]).ConfigureAwait(false);
+
+        status.Should().Be(StatusCodes.BadMethodInvalid);
+    }
+
+    [Test]
+    public async Task DeleteAsset_RemovesActionMethods()
+    {
+        var (assetId, _) = await CreateChillerAssetAsync().ConfigureAwait(false);
+        var methodId = await FindActionMethodAsync(assetId, "SetTemperature").ConfigureAwait(false);
+
+        var (deleteStatus, _) = await CallAsync(
+            WotConNodeId(WotAssetConnectionManagementObjectId),
+            WotConNodeId(DeleteAssetMethodInstanceId),
+            [new Variant(assetId)]).ConfigureAwait(false);
+
+        StatusCode.IsGood(deleteStatus).Should().BeTrue("DeleteAsset should succeed, got {0}", deleteStatus);
+        await AssertMethodIsGoneAsync(assetId, methodId).ConfigureAwait(false);
+    }
+
+    [TestCase("\"Reset\"", "Reset")]
+    [TestCase("\"nsu=http://example.com/UA/;Reset\"", "Reset")]
+    [TestCase("\"Pump:Reset\"", "Pump:Reset")]
+    [TestCase("\"1:\"", "reset")]
+    [TestCase("42", "reset")]
+    public async Task ActionBrowseName_UsesNamePartOrActionKey(string browseNameJson, string expected)
+    {
+        var (assetId, fileId) = await CreateAssetAndResolveFileAsync(
+            "ActionName_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
+        await UploadAndFinalizeTdAsync(fileId, $$"""
+            {
+              "title": "Names",
+              "base": "opcplc-sim://names.invalid/",
+              "actions": { "reset": { "uav:BrowseName": {{browseNameJson}}, "forms": [{ "href": "reset" }] } }
+            }
+            """).ConfigureAwait(false);
+
+        var methodRef = (await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false))
+            .Should().ContainSingle().Subject;
+        methodRef.BrowseName.Name.Should().Be(expected);
+        methodRef.DisplayName.Text.Should().Be("reset", "a missing title falls back to the action key");
+    }
+
+    [Test]
+    public async Task ActionBrowseName_Duplicate_ReturnsBadDecodingErrorAndKeepsStoredTd()
+    {
+        var (assetId, fileId) = await CreateChillerAssetAsync().ConfigureAwait(false);
+
+        var status = await UploadTdToFileAsync(fileId, """
+            {
+              "title": "Duplicates",
+              "base": "opcplc-sim://duplicates.invalid/",
+              "actions": {
+                "first": { "uav:BrowseName": "1:second", "forms": [{ "href": "first" }] },
+                "second": { "forms": [{ "href": "second" }] }
+              }
+            }
+            """).ConfigureAwait(false);
+
+        status.Should().Be(StatusCodes.BadDecodingError);
+        (await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false))
+            .Should().Contain(r => r.BrowseName.Name == "SetTemperature");
+    }
+
+    /// <summary>
+    /// Creates an asset from an Actions-only TD with the action shapes of the aio-opcua-connector
+    /// HTTP chiller sample.
+    /// </summary>
+    private async Task<(NodeId AssetId, NodeId FileId)> CreateChillerAssetAsync()
+    {
+        var (assetId, fileId) = await CreateAssetAndResolveFileAsync(
+            "Chiller_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
+        await UploadAndFinalizeTdAsync(fileId, """
+            {
+              "@context": [
+                "https://www.w3.org/2022/wot/td/v1.1",
+                { "htv": "http://www.w3.org/2011/http#", "uav": "http://opcfoundation.org/UA/WoT-Con/" }
+              ],
+              "title": "Line 1 Coolant Chiller 02",
+              "base": "https://chiller-02.invalid/api/v1/",
+              "actions": {
+                "setTemperature": {
+                  "title": "Set Temperature",
+                  "uav:BrowseName": "1:SetTemperature",
+                  "input": {
+                    "type": "object",
+                    "title": "SetTemperatureInput",
+                    "properties": { "target": { "type": "number", "minimum": 4, "maximum": 30 } },
+                    "required": ["target"]
+                  },
+                  "output": {
+                    "type": "object",
+                    "title": "SetTemperatureOutput",
+                    "properties": {
+                      "accepted": { "type": "boolean" },
+                      "effectiveTarget": { "type": "number" }
+                    }
+                  },
+                  "forms": [{ "op": "invokeaction", "href": "setTemperature", "htv:methodName": "POST" }]
+                },
+                "acknowledgeAlarm": {
+                  "title": "Acknowledge Alarm",
+                  "uav:BrowseName": "1:AcknowledgeAlarm",
+                  "input": { "type": "object", "properties": { "alarmId": { "type": "string" } } },
+                  "forms": [{ "op": "invokeaction", "href": "acknowledgeAlarm", "htv:methodName": "POST" }]
+                }
+              }
+            }
+            """).ConfigureAwait(false);
+        return (assetId, fileId);
+    }
+
+    private async Task<NodeId> FindActionMethodAsync(NodeId assetId, string browseName)
+    {
+        var refs = await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false);
+        return ToNodeId(refs.Single(r => r.BrowseName.Name == browseName).NodeId);
+    }
+
+    private async Task AssertMethodIsGoneAsync(NodeId assetId, NodeId methodId)
+    {
+        (await ReadAttributeAsync(methodId, Attributes.NodeClass).ConfigureAwait(false))
+            .StatusCode.Should().Be(StatusCodes.BadNodeIdUnknown);
+        var (callStatus, _) = await CallAsync(assetId, methodId, []).ConfigureAwait(false);
+        StatusCode.IsBad(callStatus).Should().BeTrue("a removed Method must not be callable, got {0}", callStatus);
+    }
+
+    private async Task<string> ReadArgumentsDescriptionAsync(NodeId methodId, string argumentsBrowseName)
+    {
+        var propertyRef = (await BrowsePropertiesAsync(methodId).ConfigureAwait(false))
+            .Single(r => r.BrowseName.Name == argumentsBrowseName);
+        var value = await ReadAttributeAsync(ToNodeId(propertyRef.NodeId), Attributes.Description).ConfigureAwait(false);
+        StatusCode.IsGood(value.StatusCode).Should().BeTrue();
+        return ((LocalizedText)value.WrappedValue.AsBoxedObject(Variant.BoxingBehavior.Legacy)).Text;
+    }
+
+    private async Task<string[]> BrowsePropertyNamesAsync(NodeId nodeId) =>
+        (await BrowsePropertiesAsync(nodeId).ConfigureAwait(false)).Select(r => r.BrowseName.Name).ToArray();
+
+    private async Task<ReferenceDescription[]> BrowsePropertiesAsync(NodeId nodeId)
+    {
+        var resp = await Session.BrowseAsync(
+            null, null, 0,
+            new List<BrowseDescription>
+            {
+                new()
+                {
+                    NodeId = nodeId,
+                    BrowseDirection = BrowseDirection.Forward,
+                    ReferenceTypeId = ReferenceTypeIds.HasProperty,
+                    IncludeSubtypes = true,
+                    ResultMask = (uint)BrowseResultMask.All,
+                },
+            },
+            CancellationToken.None).ConfigureAwait(false);
+        return resp.Results[0].References.ToArray();
+    }
+
+    private async Task<DataValue> ReadAttributeAsync(NodeId nodeId, uint attributeId)
+    {
+        var resp = await Session.ReadAsync(
+            null, 0, TimestampsToReturn.Neither,
+            new List<ReadValueId> { new() { NodeId = nodeId, AttributeId = attributeId } },
+            CancellationToken.None).ConfigureAwait(false);
+        return resp.Results[0];
     }
 
     private async Task<List<ReferenceDescription>> BrowseAssetMethodChildrenAsync(NodeId assetId)
