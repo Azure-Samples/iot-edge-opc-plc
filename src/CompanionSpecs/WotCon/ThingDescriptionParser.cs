@@ -76,8 +76,9 @@ internal sealed class ThingActionInfo
     public string Name { get; set; }
 
     /// <summary>
-    /// Name part of <c>uav:BrowseName</c>, or <see cref="Name"/> when the TD omits it. A namespace
-    /// prefix in the TD is dropped because the server chooses the namespace.
+    /// Name part of <c>uav:BrowseName</c> (or <c>uav:browseName</c>), or <see cref="Name"/> when
+    /// the TD omits both. A namespace prefix in the TD is dropped because the server chooses the
+    /// namespace.
     /// </summary>
     public string BrowseName { get; set; }
 
@@ -277,7 +278,9 @@ internal static class ThingDescriptionParser
                 var actionInfo = new ThingActionInfo
                 {
                     Name = actionName,
-                    BrowseName = GetBrowseNameText(GetNonBlankString(actionValue, "uav:BrowseName")) ?? actionName,
+                    BrowseName = GetBrowseNameText(GetNonBlankString(actionValue, "uav:BrowseName"))
+                        ?? GetBrowseNameText(GetNonBlankString(actionValue, "uav:browseName"))
+                        ?? actionName,
                     Title = GetNonBlankString(actionValue, "title") ?? actionName,
                 };
 
