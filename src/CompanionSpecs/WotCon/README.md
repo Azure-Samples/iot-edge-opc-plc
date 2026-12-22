@@ -4,8 +4,9 @@ A mock-only, server-side implementation of the **OPC UA Web of Things Connectivi
 (WoT-Con) companion specification** ([OPC 10100-1 v1.02](https://reference.opcfoundation.org/specs/OPC-10100-1/v1.02/6.3)).
 It exposes a `WoTAssetConnectionManagement` entry point on the OPC PLC server,
 accepts W3C [Thing Description](https://www.w3.org/TR/wot-thing-description11/)
-JSON-LD uploads over the File API, and materializes each TD's properties /
-actions as OPC UA Variables / Methods linked by `HasWoTComponent`.
+JSON-LD uploads over the File API, and materializes each TD's properties as OPC UA
+Variables linked by `HasWoTComponent` and its actions as OPC UA Methods linked by
+`HasComponent`.
 
 This folder is **mock-only**: there is no real southbound protocol —
 materialized Variables carry simulated values from
@@ -105,8 +106,8 @@ Types outputs so regens stay minimal.
 | [`WotConTests.BindingValidation.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.BindingValidation.cs)             | §6.3.1 / §6.3.10.2 — forms / href rules, scheme validation (`Bad_NotSupported`, `Bad_NotFound`), aio-opcua-connector E2E TD shapes. |
 | [`WotConTests.WoTFile.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.WoTFile.cs)                                 | Address-space audit of the per-asset `WoTAssetFileType` (full `FileType` layout + `CloseAndUpdate`).                               |
 | [`WotConTests.PropertyMaterialization.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.PropertyMaterialization.cs) | §6.3.8 — TD properties → Variables, `readOnly` / `writeOnly`, `unit` → `EngineeringUnits`, re-upload replaces.                     |
-| [`WotConTests.ActionMaterialization.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.ActionMaterialization.cs)     | §6.3.9 — TD actions → Methods, input/output `Argument` synthesis, mock invocation, re-upload replaces.                             |
-| [`WotConTests.HasWoTComponent.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.HasWoTComponent.cs)                 | §6.3.11 — materialized properties/actions on `HasWoTComponent`; per-asset `WoTFile` stays on plain `HasComponent`.                 |
+| [`WotConTests.ActionMaterialization.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.ActionMaterialization.cs)     | §6.3.9 — TD actions → Methods, names and titles, input/output `Argument` synthesis, mock and invalid calls, re-upload / delete.    |
+| [`WotConTests.HasWoTComponent.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.HasWoTComponent.cs)                 | §6.3.11 — materialized properties on `HasWoTComponent`; actions and the per-asset `WoTFile` on plain `HasComponent`.               |
 | [`WotConTests.DiscoverAssets.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.DiscoverAssets.cs)                   | §6.3.4 — endpoint surface sourced from TD `base`, dedup, `AssetEndpoint` Property.                                                 |
 | [`WotConTests.OptionalMembers.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.OptionalMembers.cs)                 | §6.3.1 / §6.3.5 / §6.3.6 / §6.3.7 — `SupportedWoTBindings`, `CreateAssetForEndpoint` sample TDs and errors, `ConnectionTest` by scheme, `Configuration / License`. |
 | [`WotConTests.ValueSimulation.cs`](../../../tests/CompanionSpecs/WotCon/WotConTests.ValueSimulation.cs)                 | Per-tick value drift, `observable: false` stays static, re-uploaded TD generation keeps drifting.                                  |
@@ -137,7 +138,7 @@ WoTAssetConnectionManagement   (ns=WotCon;i=31)   <-- standard instance, browsea
                          │                       └─ HasComponent → CloseAndUpdate                 (ns=WotCon)
                          ├─ HasComponent     → AssetEndpoint (String, optional, from TD `base`)
                          ├─ HasWoTComponent  → <TD property> : BaseDataVariableType (one per)     [§6.3.8 / §6.3.11]
-                         └─ HasWoTComponent  → <TD action>   : MethodState         (one per)      [§6.3.9 / §6.3.11]
+                         └─ HasComponent     → <TD action>   : MethodState         (one per)      [§6.3.9]
 ```
 
 **Method-call routing.** Clients may invoke methods either on the materialized
@@ -215,6 +216,35 @@ the currently existing assets.
 > `UnknownEndpoint` status is gone; use an `opcplc-unreachable://` endpoint to get
 > a failing probe.
 
+## Action mapping
+
+Each TD action becomes one Method of the asset. The mapping follows
+[OPC 10100-1 v1.02 §6.3.9 Table 15](https://reference.opcfoundation.org/specs/OPC-10100-1/v1.02/6.3.9):
+
+| TD field                      | Method                                                | When the field is missing or invalid |
+| ----------------------------- | ----------------------------------------------------- | ------------------------------------ |
+| `uav:BrowseName`              | BrowseName                                            | The action key is used               |
+| `title`                       | DisplayName                                           | The action key is used               |
+| `description`                 | Description                                           | Empty                                |
+| `input.title`, `output.title` | Description of `InputArguments` / `OutputArguments`   | Empty                                |
+| `input`, `output` properties  | Value of `InputArguments` / `OutputArguments`         | The Property is not created          |
+| `uav:ComponentOf`             | Not mapped. The asset always owns the Method          | —                                    |
+| Form `href`                   | Not mapped. The server assigns the Method NodeId      | —                                    |
+
+- The server always uses its WoT-Con namespace for the BrowseName. It removes a
+  namespace prefix from the TD value (`1:Name` or `nsu=<uri>;Name`), because a
+  namespace index in a TD has no meaning on this server.
+- A TD that gives two actions the same BrowseName is rejected with
+  `Bad_DecodingError`.
+- The server checks the number and the data types of the input arguments. It does
+  not enforce schema limits such as `minimum`, `maximum` or `required`.
+- A call returns canned outputs that do not depend on the inputs. It does not change
+  a property and does not contact a device.
+
+> **Breaking changes.** Action Methods are linked by `HasComponent`, not
+> `HasWoTComponent`. For a TD that sets `uav:BrowseName` or `title` on an action, the
+> Method BrowseName and DisplayName are no longer the action key.
+
 ## Design choices worth remembering
 
 - **TD integers map to Int64.** Per [OPC 10100-1 v1.02 §6.3.8 Table 14](https://reference.opcfoundation.org/specs/OPC-10100-1/v1.02/6.3.8),
@@ -278,10 +308,11 @@ the currently existing assets.
   (`0x806B0000`). Clients that want re-create semantics call `DeleteAsset`
   first.
 - **`HasWoTComponent` vs plain `HasComponent`.** Materialized TD properties
-  and actions link from the asset via `HasWoTComponent` (a `HasComponent`
-  subtype declared in the NodeSet, §6.3.11). The per-asset `WoTFile` and
-  inherited `CreateFile` stay on plain `HasComponent` — they're OPC 10000-5
-  `FileType` plumbing, not WoT affordances.
+  link from the asset via `HasWoTComponent` (a `HasComponent` subtype declared in
+  the NodeSet). §6.3.11 permits only Variables as its target, so the Methods of TD
+  actions, the per-asset `WoTFile` and the inherited `CreateFile` use plain
+  `HasComponent`. To find both properties and actions, browse `HasComponent` with
+  `IncludeSubtypes = true`.
 - **Bindings are validated from form hrefs, not `@context`.** §6.3.1 relates
   bindings to TD **Forms**; per W3C WoT TD 1.1 the protocol is the URI scheme of
   each form `href` resolved against `base`, while `@context` binding vocabulary

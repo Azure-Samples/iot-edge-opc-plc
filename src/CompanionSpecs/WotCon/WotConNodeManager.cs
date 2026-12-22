@@ -51,9 +51,9 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
     private const uint FileCloseAndUpdateTypeMethodId = RuntimeModelIds.WotCon.Methods.WoTAssetFileType_CloseAndUpdate;
 
     // Per OPC 10100-1 §6.3.11: HasWoTComponent (ns=WotCon;i=142) is a subtype of
-    // HasComponent (i=47) used to link an asset to its materialized WoT affordances
-    // (Variables for Properties, Methods for Actions). Generic HasComponent stays in
-    // use for non-affordance plumbing such as the per-asset WoTFile.
+    // HasComponent (i=47) that links an asset to the Variables of its WoT Properties. Its
+    // target must be a BaseDataVariableType, so the Methods of WoT Actions (§6.3.9) and the
+    // per-asset WoTFile use plain HasComponent.
     private const uint HasWoTComponentReferenceTypeId = RuntimeModelIds.WotCon.ReferenceTypes.HasWoTComponent;
 
     // Strict UTF-8 decoder: throws DecoderFallbackException on malformed byte sequences
@@ -1420,6 +1420,12 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
                 return bindingResult;
             }
 
+            var browseNameResult = ValidateActionBrowseNames(parsed);
+            if (ServiceResult.IsBad(browseNameResult))
+            {
+                return browseNameResult;
+            }
+
             var (applyResult, unchanged) = await ApplyThingDescriptionAsync(
                 asset, fileNode, json, parsed, payload.Length, cancellationToken).ConfigureAwait(false);
             if (ServiceResult.IsBad(applyResult))
@@ -1773,8 +1779,12 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
     /// <see cref="MethodState"/> child of the asset with <c>InputArguments</c> /
     /// <c>OutputArguments</c> synthesised from the action's <c>input</c> / <c>output</c> JSON
     /// Schemas (one <see cref="Argument"/> per property; top-level primitive schemas surface
-    /// as a single <c>value</c> argument). The handler is mock-only — it logs the call and
-    /// returns zero / empty values shaped from the output schema.
+    /// as a single <c>value</c> argument). <c>uav:BrowseName</c> and <c>title</c> map to the
+    /// Method BrowseName and DisplayName; <c>input.title</c> / <c>output.title</c> map to the
+    /// Description of the argument Properties. <c>uav:ComponentOf</c> and the form <c>href</c>
+    /// are not mapped: the asset always owns the Method and the server assigns its NodeId.
+    /// The handler is mock-only — it logs the call and returns canned values shaped from the
+    /// output schema.
     /// <para>
     /// Re-upload semantics: any previously materialized Method for this asset is removed
     /// before the new generation is created, so the visible actions always reflect the
@@ -1806,11 +1816,11 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
             var methodNode = new MethodState(assetNode)
             {
                 NodeId = new NodeId(Guid.NewGuid(), NamespaceIndex),
-                BrowseName = new QualifiedName(action.Name, NamespaceIndex),
-                DisplayName = new LocalizedText(action.Name),
-                SymbolicName = action.Name,
+                BrowseName = new QualifiedName(action.BrowseName, NamespaceIndex),
+                DisplayName = new LocalizedText(action.Title),
+                SymbolicName = action.BrowseName,
                 Description = new LocalizedText(action.Description ?? string.Empty),
-                ReferenceTypeId = new NodeId(HasWoTComponentReferenceTypeId, NamespaceIndex),
+                ReferenceTypeId = ReferenceTypeIds.HasComponent,
                 Executable = true,
                 UserExecutable = true,
             };
@@ -1821,12 +1831,14 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
 
             if (inputArgs != null)
             {
-                methodNode.InputArguments = CreateArgumentProperty(methodNode, BrowseNames.InputArguments, inputArgs);
+                methodNode.InputArguments = CreateArgumentProperty(
+                    methodNode, BrowseNames.InputArguments, inputArgs, action.InputTitle);
             }
 
             if (outputArgs != null)
             {
-                methodNode.OutputArguments = CreateArgumentProperty(methodNode, BrowseNames.OutputArguments, outputArgs);
+                methodNode.OutputArguments = CreateArgumentProperty(
+                    methodNode, BrowseNames.OutputArguments, outputArgs, action.OutputTitle);
             }
 
             assetNode.AddChild(methodNode);
@@ -1899,12 +1911,13 @@ public partial class WotConNodeManager : AsyncCustomNodeManager
     }
 
     private PropertyState<ArrayOf<Argument>> CreateArgumentProperty(
-        MethodState method, string browseName, Argument[] arguments)
+        MethodState method, string browseName, Argument[] arguments, string description = null)
     {
         var property = PropertyState<ArrayOf<Argument>>.With<StructureBuilder<Argument>>(method);
         property.NodeId = new NodeId(Guid.NewGuid(), NamespaceIndex);
         property.BrowseName = new QualifiedName(browseName);
         property.DisplayName = new LocalizedText(browseName);
+        property.Description = new LocalizedText(description ?? string.Empty);
         property.ReferenceTypeId = ReferenceTypeIds.HasProperty;
         property.TypeDefinitionId = VariableTypeIds.PropertyType;
         property.DataType = DataTypeIds.Argument;
