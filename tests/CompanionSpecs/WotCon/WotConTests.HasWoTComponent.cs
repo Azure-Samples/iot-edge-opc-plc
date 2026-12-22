@@ -57,8 +57,26 @@ public partial class WotConTests
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
 
         var refs = await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false);
-        ToNodeId(refs.Single(r => r.BrowseName.Name == "toggle").ReferenceTypeId)
-            .Should().Be(ReferenceTypeIds.HasComponent);
+        var methodRef = refs.Single(r => r.BrowseName.Name == "toggle");
+        ToNodeId(methodRef.ReferenceTypeId).Should().Be(ReferenceTypeIds.HasComponent);
+
+        var inverse = await Session.BrowseAsync(
+            null, null, 0,
+            new List<BrowseDescription>
+            {
+                new()
+                {
+                    NodeId = ToNodeId(methodRef.NodeId),
+                    BrowseDirection = BrowseDirection.Inverse,
+                    ReferenceTypeId = ReferenceTypeIds.HierarchicalReferences,
+                    IncludeSubtypes = true,
+                    ResultMask = (uint)BrowseResultMask.All,
+                },
+            },
+            CancellationToken.None).ConfigureAwait(false);
+        var parentRef = inverse.Results[0].References.ToArray().Should().ContainSingle().Subject;
+        ToNodeId(parentRef.NodeId).Should().Be(assetId);
+        ToNodeId(parentRef.ReferenceTypeId).Should().Be(ReferenceTypeIds.HasComponent);
     }
 
     [Test]
