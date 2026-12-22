@@ -280,12 +280,28 @@ public partial class WotConTests
         await AssertMethodIsGoneAsync(assetId, methodId).ConfigureAwait(false);
     }
 
-    [TestCase("\"Reset\"", "Reset")]
-    [TestCase("\"nsu=http://example.com/UA/;Reset\"", "Reset")]
-    [TestCase("\"Pump:Reset\"", "Pump:Reset")]
-    [TestCase("\"1:\"", "reset")]
-    [TestCase("42", "reset")]
-    public async Task ActionBrowseName_UsesNamePartOrActionKey(string browseNameJson, string expected)
+    [TestCase("""
+        "uav:BrowseName": "Reset"
+        """, "Reset")]
+    [TestCase("""
+        "uav:BrowseName": "nsu=http://example.com/UA/;Reset"
+        """, "Reset")]
+    [TestCase("""
+        "uav:BrowseName": "Pump:Reset"
+        """, "Pump:Reset")]
+    [TestCase("""
+        "uav:browseName": "1:Reset"
+        """, "Reset")]
+    [TestCase("""
+        "uav:browseName": "Lower", "uav:BrowseName": "Upper"
+        """, "Upper")]
+    [TestCase("""
+        "uav:BrowseName": "1:"
+        """, "reset")]
+    [TestCase("""
+        "uav:BrowseName": 42
+        """, "reset")]
+    public async Task ActionBrowseName_UsesNamePartOrActionKey(string browseNameMembers, string expected)
     {
         var (assetId, fileId) = await CreateAssetAndResolveFileAsync(
             "ActionName_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
@@ -293,7 +309,7 @@ public partial class WotConTests
             {
               "title": "Names",
               "base": "opcplc-sim://names.invalid/",
-              "actions": { "reset": { "uav:BrowseName": {{browseNameJson}}, "forms": [{ "href": "reset" }] } }
+              "actions": { "reset": { {{browseNameMembers}}, "forms": [{ "href": "reset" }] } }
             }
             """).ConfigureAwait(false);
 

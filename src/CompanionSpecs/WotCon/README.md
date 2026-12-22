@@ -223,7 +223,7 @@ Each TD action becomes one Method of the asset. The mapping follows
 
 | TD field                      | Method                                                | When the field is missing or invalid |
 | ----------------------------- | ----------------------------------------------------- | ------------------------------------ |
-| `uav:BrowseName`              | BrowseName                                            | The action key is used               |
+| `uav:BrowseName` or `uav:browseName` | BrowseName                                     | The action key is used               |
 | `title`                       | DisplayName                                           | The action key is used               |
 | `description`                 | Description                                           | Empty                                |
 | `input.title`, `output.title` | Description of `InputArguments` / `OutputArguments`   | Empty                                |
