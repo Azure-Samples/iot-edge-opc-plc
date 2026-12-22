@@ -25,6 +25,7 @@ public partial class WotConTests
         const string tdA = """{"title":"A","base":"http://a.invalid/","properties":{"temperature":{"type":"number","forms":[{"href":"temperature"}]}},"actions":{"reset":{"forms":[{"href":"reset"}]}}}""";
         const string tdB = """{"title":"B","base":"http://b.invalid/","properties":{"pressure":{"type":"number","forms":[{"href":"pressure"}]}},"actions":{"stop":{"forms":[{"href":"stop"}]}}}""";
         await UploadAndFinalizeTdAsync(fileId, tdA).ConfigureAwait(false);
+        var staleMethodId = await FindActionMethodAsync(assetId, "reset").ConfigureAwait(false);
 
         OpcPlc.CompanionSpecs.WotCon.WotConNodeManager.MaterializationFaultInjector = name =>
         {
@@ -48,6 +49,8 @@ public partial class WotConTests
 
         (await BrowseAssetVariableChildrenAsync(assetId).ConfigureAwait(false))
             .Select(r => r.BrowseName.Name).Should().NotContain(["temperature", "pressure"]);
+        (await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false)).Should().BeEmpty();
+        await AssertMethodIsGoneAsync(assetId, staleMethodId).ConfigureAwait(false);
         (await ReadStoredTdAsync(fileId).ConfigureAwait(false)).Should().BeEmpty();
         (await ReadFilePropertyAsync<ulong>(fileId, BrowseNames.Size).ConfigureAwait(false)).Should().Be(0UL);
 
