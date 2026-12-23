@@ -3,12 +3,17 @@ namespace OpcPlc.Tests.Configuration;
 using FluentAssertions;
 using k8s;
 using k8s.Models;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Opc.Ua.Security.Certificates;
 using OpcPlc.Certs;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -137,6 +142,59 @@ public class KubernetesSecretStoreClientTests
         handler.Secret.Data.Should().ContainKey(certificate.Thumbprint + ".der");
         using CertificateCollection trusted = await store.EnumerateAsync().ConfigureAwait(false);
         trusted.Select(candidate => candidate.Thumbprint).Should().Equal(certificate.Thumbprint);
+    }
+
+    [Test]
+    public async Task Client_ReadAsync_UsesServerAndTokenFromKubeConfigFile()
+    {
+        string authorization = null;
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        var server = builder.Build();
+        await using var serverLifetime = server.ConfigureAwait(false);
+        server.MapGet("/api/v1/namespaces/opcplc-tests/secrets", (HttpContext context) =>
+        {
+            authorization = context.Request.Headers.Authorization;
+            return Results.Text(KubernetesJson.Serialize(new V1SecretList
+            {
+                ApiVersion = "v1", Kind = "SecretList",
+                Items = [new V1Secret { Data = new Dictionary<string, byte[]> { ["entry"] = [1, 2, 3] } }]
+            }), "application/json");
+        });
+        await server.StartAsync().ConfigureAwait(false);
+        string kubeConfigFilePath = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllTextAsync(kubeConfigFilePath, $"""
+                apiVersion: v1
+                kind: Config
+                current-context: test
+                clusters:
+                - name: test-cluster
+                  cluster:
+                    server: {server.Urls.Single()}
+                contexts:
+                - name: test
+                  context:
+                    cluster: test-cluster
+                    user: test-user
+                users:
+                - name: test-user
+                  user:
+                    token: test-token
+                """).ConfigureAwait(false);
+            using var client = new KubernetesSecretStoreClient(kubeConfigFilePath, NullLogger.Instance);
+
+            var data = await client.ReadAsync("opcplc-tests", "store").ConfigureAwait(false);
+
+            data.Should().ContainKey("entry").WhoseValue.Should().Equal(1, 2, 3);
+            authorization.Should().Be("Bearer test-token");
+        }
+        finally
+        {
+            File.Delete(kubeConfigFilePath);
+        }
     }
 
     private sealed class ValidatingSecretHandler(V1Secret secret) : DelegatingHandler
