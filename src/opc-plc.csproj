@@ -60,6 +60,9 @@
     <PackageReference Include="OpenTelemetry.Instrumentation.Http" />
     <PackageReference Include="OpenTelemetry.Instrumentation.Runtime" />
     <PackageReference Include="Serilog.Extensions.Logging.File" />
+    <!-- Not used directly: overrides the vulnerable version that KubernetesClient 21.0.41 brings in (GHSA-r5w3-c3gf-w53h).
+         Remove when KubernetesClient depends on YamlDotNet 18.1.2 or later. -->
+    <PackageReference Include="YamlDotNet" />
   </ItemGroup>
 
   <ItemGroup>

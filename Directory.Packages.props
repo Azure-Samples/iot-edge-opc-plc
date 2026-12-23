@@ -16,6 +16,10 @@
     <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Instrumentation.Runtime" Version="1.21.0" />
     <PackageVersion Include="Serilog.Extensions.Logging.File" Version="11.0.0" />
+    <!-- Security override (GHSA-r5w3-c3gf-w53h): KubernetesClient 21.0.41 depends on the vulnerable YamlDotNet 18.1.0.
+         When a KubernetesClient version depends on YamlDotNet 18.1.2 or later, update KubernetesClient and remove
+         this entry and the YamlDotNet PackageReference in src/opc-plc.csproj. -->
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <!-- Build / source control tooling -->
