@@ -5,7 +5,9 @@ namespace OpcPlc.CompanionSpecs.WotCon;
 
 using Microsoft.Extensions.Logging;
 using Opc.Ua;
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Text.Json;
 
 /// <summary>
@@ -70,15 +72,32 @@ internal sealed class ThingFormsInfo
 /// </summary>
 internal sealed class ThingActionInfo
 {
+    /// <summary>Key of the action in the TD <c>actions</c> map.</summary>
     public string Name { get; set; }
+
+    /// <summary>
+    /// Name part of <c>uav:BrowseName</c> (or <c>uav:browseName</c>), or <see cref="Name"/> when
+    /// the TD omits both. A namespace prefix in the TD is dropped because the server chooses the
+    /// namespace.
+    /// </summary>
+    public string BrowseName { get; set; }
+
+    /// <summary>TD <c>title</c>, or <see cref="Name"/> when the TD omits it. Maps to the Method DisplayName.</summary>
+    public string Title { get; set; }
 
     public string Description { get; set; }
 
     /// <summary>Arguments derived from the TD action's <c>input</c> JSON Schema. Empty when there is no input.</summary>
     public List<ThingArgumentInfo> Input { get; set; } = new();
 
+    /// <summary>TD <c>input.title</c>. Maps to the Description of the <c>InputArguments</c> Property.</summary>
+    public string InputTitle { get; set; }
+
     /// <summary>Arguments derived from the TD action's <c>output</c> JSON Schema. Empty when there is no output.</summary>
     public List<ThingArgumentInfo> Output { get; set; } = new();
+
+    /// <summary>TD <c>output.title</c>. Maps to the Description of the <c>OutputArguments</c> Property.</summary>
+    public string OutputTitle { get; set; }
 }
 
 /// <summary>
@@ -256,7 +275,14 @@ internal static class ThingDescriptionParser
                     continue;
                 }
 
-                var actionInfo = new ThingActionInfo { Name = actionName };
+                var actionInfo = new ThingActionInfo
+                {
+                    Name = actionName,
+                    BrowseName = GetBrowseNameText(GetNonBlankString(actionValue, "uav:BrowseName"))
+                        ?? GetBrowseNameText(GetNonBlankString(actionValue, "uav:browseName"))
+                        ?? actionName,
+                    Title = GetNonBlankString(actionValue, "title") ?? actionName,
+                };
 
                 if (actionValue.TryGetProperty("description", out var actDescElement) && actDescElement.ValueKind == JsonValueKind.String)
                 {
@@ -266,11 +292,13 @@ internal static class ThingDescriptionParser
                 if (actionValue.TryGetProperty("input", out var inputElement) && inputElement.ValueKind == JsonValueKind.Object)
                 {
                     actionInfo.Input = SchemaToArguments(inputElement);
+                    actionInfo.InputTitle = GetNonBlankString(inputElement, "title");
                 }
 
                 if (actionValue.TryGetProperty("output", out var outputElement) && outputElement.ValueKind == JsonValueKind.Object)
                 {
                     actionInfo.Output = SchemaToArguments(outputElement);
+                    actionInfo.OutputTitle = GetNonBlankString(outputElement, "title");
                 }
 
                 actions[actionName] = actionInfo;
@@ -298,6 +326,46 @@ internal static class ThingDescriptionParser
             Actions = actions,
             Forms = forms,
         };
+    }
+
+    private static string GetNonBlankString(JsonElement element, string name)
+    {
+        return element.TryGetProperty(name, out var value) &&
+               value.ValueKind == JsonValueKind.String &&
+               !string.IsNullOrWhiteSpace(value.GetString())
+            ? value.GetString()
+            : null;
+    }
+
+    /// <summary>
+    /// Returns the name part of a QualifiedName string: <c>Name</c>,
+    /// <c>1:Name</c> or <c>nsu=uri;Name</c>. Returns <c>null</c> when there is no name part.
+    /// </summary>
+    private static string GetBrowseNameText(string qualifiedName)
+    {
+        if (qualifiedName == null)
+        {
+            return null;
+        }
+
+        string name = qualifiedName;
+        if (qualifiedName.StartsWith("nsu=", StringComparison.Ordinal))
+        {
+            int separator = qualifiedName.IndexOf(';', StringComparison.Ordinal);
+            name = separator < 0 ? null : qualifiedName[(separator + 1)..];
+        }
+        else
+        {
+            // Only a numeric prefix is a namespace index; other colons belong to the name.
+            int separator = qualifiedName.IndexOf(':', StringComparison.Ordinal);
+            if (separator > 0 && ushort.TryParse(
+                qualifiedName.AsSpan(0, separator), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            {
+                name = qualifiedName[(separator + 1)..];
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(name) ? null : name;
     }
 
     private static void CollectAffordanceForms(JsonElement root, string section, List<ThingFormsInfo> forms)

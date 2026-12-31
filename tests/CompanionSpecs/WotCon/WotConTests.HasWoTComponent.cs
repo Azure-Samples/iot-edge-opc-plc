@@ -9,11 +9,10 @@ using System.Threading;
 using System.Threading.Tasks;
 
 /// <summary>
-/// Tests for OPC 10100-1 §6.3.11: materialized Variables (from TD <c>properties</c>) and
-/// Methods (from TD <c>actions</c>) under an asset must be linked with
-/// <c>HasWoTComponent</c> (subtype of <c>HasComponent</c>) rather than plain
-/// <c>HasComponent</c>. Plumbing children that are not WoT affordances — e.g. the
-/// per-asset <c>WoTFile</c> — must stay on <c>HasComponent</c>.
+/// Tests for OPC 10100-1 §6.3.11: materialized Variables (from TD <c>properties</c>) under
+/// an asset must be linked with <c>HasWoTComponent</c> (subtype of <c>HasComponent</c>).
+/// The target of <c>HasWoTComponent</c> must be a Variable, so Methods (from TD
+/// <c>actions</c>) and the per-asset <c>WoTFile</c> must stay on plain <c>HasComponent</c>.
 /// </summary>
 public partial class WotConTests
 {
@@ -41,7 +40,7 @@ public partial class WotConTests
     }
 
     [Test]
-    public async Task CloseAndUpdateTdActionsAreLinkedViaHasWoTComponent()
+    public async Task CloseAndUpdateTdActionsAreLinkedViaPlainHasComponent()
     {
         var (assetId, fileId) = await CreateAssetAndResolveFileAsync("HwtcAct_" + Guid.NewGuid().ToString("N")[..8]).ConfigureAwait(false);
 
@@ -57,8 +56,27 @@ public partial class WotConTests
             """;
         await UploadAndFinalizeTdAsync(fileId, td).ConfigureAwait(false);
 
-        var refs = await BrowseStrictHasWoTComponentChildrenAsync(assetId).ConfigureAwait(false);
-        refs.Should().Contain(r => r.BrowseName.Name == "toggle" && r.NodeClass == NodeClass.Method);
+        var refs = await BrowseAssetMethodChildrenAsync(assetId).ConfigureAwait(false);
+        var methodRef = refs.Single(r => r.BrowseName.Name == "toggle");
+        ToNodeId(methodRef.ReferenceTypeId).Should().Be(ReferenceTypeIds.HasComponent);
+
+        var inverse = await Session.BrowseAsync(
+            null, null, 0,
+            new List<BrowseDescription>
+            {
+                new()
+                {
+                    NodeId = ToNodeId(methodRef.NodeId),
+                    BrowseDirection = BrowseDirection.Inverse,
+                    ReferenceTypeId = ReferenceTypeIds.HierarchicalReferences,
+                    IncludeSubtypes = true,
+                    ResultMask = (uint)BrowseResultMask.All,
+                },
+            },
+            CancellationToken.None).ConfigureAwait(false);
+        var parentRef = inverse.Results[0].References.ToArray().Should().ContainSingle().Subject;
+        ToNodeId(parentRef.NodeId).Should().Be(assetId);
+        ToNodeId(parentRef.ReferenceTypeId).Should().Be(ReferenceTypeIds.HasComponent);
     }
 
     [Test]
