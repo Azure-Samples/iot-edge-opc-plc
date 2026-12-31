@@ -28,6 +28,8 @@ public partial class Boiler2PluginNodes(TimeService timeService, ILogger logger)
     private BaseDataVariableState _currentTempDegreesNode;
     private BaseDataVariableState _overheatedNode;
     private BaseDataVariableState _heaterStateNode;
+    private BaseDataVariableState _flameDetectedNode;
+    private BaseDataVariableState _burnerOutputNode;
     private BaseDataVariableState _deviceHealth;
     private OffNormalAlarmState _failureEv;
     private OffNormalAlarmState _checkFunctionEv;
@@ -201,9 +203,16 @@ public partial class Boiler2PluginNodes(TimeService timeService, ILogger logger)
         _overheatedNode = _plcNodeManager.FindPredefinedNode<BaseDataVariableState>(new NodeId(RuntimeModelIds.Boiler2.Variables.Boilers_Boiler__2_ParameterSet_Overheated, _plcNodeManager.NamespaceIndexes[(int)NamespaceType.Boiler]));
         _heaterStateNode = _plcNodeManager.FindPredefinedNode<BaseDataVariableState>(new NodeId(RuntimeModelIds.Boiler2.Variables.Boilers_Boiler__2_ParameterSet_HeaterState, _plcNodeManager.NamespaceIndexes[(int)NamespaceType.Boiler]));
 
+        ushort boilerIndex = _plcNodeManager.NamespaceIndexes[(int)NamespaceType.Boiler];
+        _flameDetectedNode = _plcNodeManager.FindPredefinedNode<BaseDataVariableState>(
+            new NodeId(RuntimeModelIds.Boiler2.Variables.Boilers_Boiler__2_Burner_FlameDetected, boilerIndex));
+        _burnerOutputNode = _plcNodeManager.FindPredefinedNode<BaseDataVariableState>(
+            new NodeId(RuntimeModelIds.Boiler2.Variables.Boilers_Boiler__2_Burner_Output, boilerIndex));
+
         SetValue(_currentTempDegreesNode, _baseTempDegrees);
         SetValue(_overheatedNode, false);
         SetValue(_heaterStateNode, true);
+        UpdateBurner();
 
         // Find the Boiler2 deviceHealth nodes.
         _deviceHealth = _plcNodeManager.FindPredefinedNode<BaseDataVariableState>(new NodeId(RuntimeModelIds.Boiler2.Variables.Boilers_Boiler__2_DeviceHealth, _plcNodeManager.NamespaceIndexes[(int)NamespaceType.Boiler]));
@@ -216,6 +225,8 @@ public partial class Boiler2PluginNodes(TimeService timeService, ILogger logger)
         Nodes = new List<NodeWithIntervals>
         {
             PluginNodesHelper.GetNodeWithIntervals(_currentTempDegreesNode.NodeId, _plcNodeManager),
+            PluginNodesHelper.GetNodeWithIntervals(_flameDetectedNode.NodeId, _plcNodeManager),
+            PluginNodesHelper.GetNodeWithIntervals(_burnerOutputNode.NodeId, _plcNodeManager),
         };
     }
 
@@ -238,6 +249,16 @@ public partial class Boiler2PluginNodes(TimeService timeService, ILogger logger)
         Opc.Ua.Export.UANodeSet.LinkParentChildRelationships(
             context, predefinedNodes, new Opc.Ua.Export.NodeSetImportLinkOptions());
         return predefinedNodes;
+    }
+
+    private void UpdateBurner()
+    {
+        bool heating = _heaterStateNode.Value.GetBoolean();
+        double target = _targetTempDegreesNode.Value.GetFloat();
+        double range = target - _baseTempDegreesNode.Value.GetFloat();
+        double demand = target - _currentTempDegreesNode.Value.GetFloat();
+        SetValue(_flameDetectedNode, heating);
+        SetValue(_burnerOutputNode, heating && range > 0 ? Math.Clamp(100 * demand / range, 0, 100) : 0);
     }
 
     private void SetValue<T>(BaseVariableState variable, T value)
@@ -308,6 +329,7 @@ public partial class Boiler2PluginNodes(TimeService timeService, ILogger logger)
             // Change other values.
             SetValue(_currentTempDegreesNode, newTemperature);
             SetValue(_overheatedNode, newTemperature > overheatThresholdDegrees);
+            UpdateBurner();
 
             // Update DeviceHealth status.
             SetDeviceHealth(newTemperature, baseTempDegrees, targetTempDegrees, overheatThresholdDegrees);
@@ -330,6 +352,7 @@ public partial class Boiler2PluginNodes(TimeService timeService, ILogger logger)
         ArrayOf<Variant> inputArguments, List<Variant> outputArguments)
     {
         SetValue(_heaterStateNode, inputArguments[0].GetBoolean());
+        UpdateBurner();
         LogSwitchOnCallMethodCalled(inputArguments[0].ToString());
 
         return ServiceResult.Good;
@@ -388,6 +411,7 @@ public partial class Boiler2PluginNodes(TimeService timeService, ILogger logger)
         _ = ExecuteTimerCallbackAsync(nameof(UpdateOverheat), () =>
         {
             SetValue(_currentTempDegreesNode, (float)_overheatThresholdDegreesNode.Value + 10.0f);
+            UpdateBurner();
             SetValue(_heaterStateNode, false);
             SetValue(_deviceHealth, DeviceHealthEnumeration.OFF_SPEC);
 

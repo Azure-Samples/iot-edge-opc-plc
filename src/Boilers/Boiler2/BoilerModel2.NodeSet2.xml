@@ -143,10 +143,84 @@
       <Reference ReferenceType="HasProperty" IsForward="false">ns=1;i=5000</Reference>
     </References>
   </UAVariable>
+  <UAObjectType NodeId="ns=1;i=20010" BrowseName="1:BurnerType">
+    <DisplayName>BurnerType</DisplayName>
+    <References>
+      <Reference ReferenceType="HasSubtype" IsForward="false">i=58</Reference>
+      <Reference ReferenceType="HasComponent">ns=1;i=20011</Reference>
+      <Reference ReferenceType="HasComponent">ns=1;i=20012</Reference>
+    </References>
+  </UAObjectType>
+  <UAVariable NodeId="ns=1;i=20011" BrowseName="1:FlameDetected" ParentNodeId="ns=1;i=20010" DataType="Boolean">
+    <DisplayName>FlameDetected</DisplayName>
+    <References>
+      <Reference ReferenceType="HasComponent" IsForward="false">ns=1;i=20010</Reference>
+      <Reference ReferenceType="HasTypeDefinition">i=63</Reference>
+      <Reference ReferenceType="HasModellingRule">i=78</Reference>
+    </References>
+  </UAVariable>
+  <UAVariable NodeId="ns=1;i=20012" BrowseName="1:Output" ParentNodeId="ns=1;i=20010" DataType="Double">
+    <DisplayName>Output</DisplayName>
+    <References>
+      <Reference ReferenceType="HasComponent" IsForward="false">ns=1;i=20010</Reference>
+      <Reference ReferenceType="HasTypeDefinition">i=63</Reference>
+      <Reference ReferenceType="HasModellingRule">i=78</Reference>
+    </References>
+  </UAVariable>
+  <UAObject NodeId="ns=1;i=20013" BrowseName="1:Burner" ParentNodeId="ns=1;i=1000">
+    <DisplayName>Burner</DisplayName>
+    <References>
+      <Reference ReferenceType="HasComponent" IsForward="false">ns=1;i=1000</Reference>
+      <Reference ReferenceType="HasTypeDefinition">ns=1;i=20010</Reference>
+      <Reference ReferenceType="HasModellingRule">i=78</Reference>
+      <Reference ReferenceType="HasComponent">ns=1;i=20014</Reference>
+      <Reference ReferenceType="HasComponent">ns=1;i=20015</Reference>
+    </References>
+  </UAObject>
+  <UAVariable NodeId="ns=1;i=20014" BrowseName="1:FlameDetected" ParentNodeId="ns=1;i=20013" DataType="Boolean">
+    <DisplayName>FlameDetected</DisplayName>
+    <References>
+      <Reference ReferenceType="HasComponent" IsForward="false">ns=1;i=20013</Reference>
+      <Reference ReferenceType="HasTypeDefinition">i=63</Reference>
+      <Reference ReferenceType="HasModellingRule">i=78</Reference>
+    </References>
+  </UAVariable>
+  <UAVariable NodeId="ns=1;i=20015" BrowseName="1:Output" ParentNodeId="ns=1;i=20013" DataType="Double">
+    <DisplayName>Output</DisplayName>
+    <References>
+      <Reference ReferenceType="HasComponent" IsForward="false">ns=1;i=20013</Reference>
+      <Reference ReferenceType="HasTypeDefinition">i=63</Reference>
+      <Reference ReferenceType="HasModellingRule">i=78</Reference>
+    </References>
+  </UAVariable>
+  <UAObject NodeId="ns=1;i=20016" BrowseName="1:Burner" ParentNodeId="ns=1;i=5017">
+    <DisplayName>Burner</DisplayName>
+    <References>
+      <Reference ReferenceType="HasComponent" IsForward="false">ns=1;i=5017</Reference>
+      <Reference ReferenceType="HasTypeDefinition">ns=1;i=20010</Reference>
+      <Reference ReferenceType="HasComponent">ns=1;i=20017</Reference>
+      <Reference ReferenceType="HasComponent">ns=1;i=20018</Reference>
+    </References>
+  </UAObject>
+  <UAVariable NodeId="ns=1;i=20017" BrowseName="1:FlameDetected" ParentNodeId="ns=1;i=20016" DataType="Boolean">
+    <DisplayName>FlameDetected</DisplayName>
+    <References>
+      <Reference ReferenceType="HasComponent" IsForward="false">ns=1;i=20016</Reference>
+      <Reference ReferenceType="HasTypeDefinition">i=63</Reference>
+    </References>
+  </UAVariable>
+  <UAVariable NodeId="ns=1;i=20018" BrowseName="1:Output" ParentNodeId="ns=1;i=20016" DataType="Double">
+    <DisplayName>Output</DisplayName>
+    <References>
+      <Reference ReferenceType="HasComponent" IsForward="false">ns=1;i=20016</Reference>
+      <Reference ReferenceType="HasTypeDefinition">i=63</Reference>
+    </References>
+  </UAVariable>
   <UAObjectType NodeId="ns=1;i=1000" BrowseName="1:Boiler2Type">
     <DisplayName>Boiler2Type</DisplayName>
     <References>
       <Reference ReferenceType="HasComponent">ns=1;i=5014</Reference>
+      <Reference ReferenceType="HasComponent">ns=1;i=20013</Reference>
       <Reference ReferenceType="HasComponent">ns=1;i=5013</Reference>
       <Reference ReferenceType="HasProperty">ns=1;i=6011</Reference>
       <Reference ReferenceType="HasProperty">ns=1;i=6012</Reference>
@@ -512,6 +586,7 @@
     <Description>Boiler that inherits from DI companion spec.</Description>
     <References>
       <Reference ReferenceType="HasComponent">ns=1;i=5020</Reference>
+      <Reference ReferenceType="HasComponent">ns=1;i=20016</Reference>
       <Reference ReferenceType="HasComponent">ns=1;i=5019</Reference>
       <Reference ReferenceType="HasProperty">ns=1;i=6202</Reference>
       <Reference ReferenceType="HasProperty">ns=1;i=6203</Reference>
